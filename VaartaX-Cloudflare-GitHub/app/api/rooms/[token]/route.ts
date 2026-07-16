@@ -1,0 +1,306 @@
+import { and, asc, eq, gt } from "drizzle-orm";
+import { getDb } from "@/db";
+import { decisions, liveChatMessages, meetingSignals, meetings, participants, tasks, transcriptSegments, whiteboardStates } from "@/db/schema";
+import { getActor } from "@/lib/actor";
+import { sendTaskEmail } from "@/lib/email";
+import { routeError } from "@/lib/route-response";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(request: Request, context: { params: Promise<{ token: string }> }) {
+  try {
+    const { token } = await context.params;
+    const meeting = await findMeeting(token);
+    if (!meeting) return Response.json({ error: "This meeting link is invalid or no longer active" }, { status: 404 });
+
+    const db = getDb();
+    const url = new URL(request.url);
+    const participantId = safeId(url.searchParams.get("participantId"));
+    const participantSecret = safeSecret(url.searchParams.get("participantSecret"));
+    const signalParticipant = participantId && participantSecret
+      ? (await db.select({ sessionSecretHash: participants.sessionSecretHash }).from(participants).where(and(eq(participants.id, participantId), eq(participants.meetingId, meeting.id))).limit(1))[0]
+      : null;
+    const canReceiveSignals = Boolean(signalParticipant && await secretMatches(participantSecret, signalParticipant.sessionSecretHash));
+    const signalSince = url.searchParams.get("signalSince") ?? "1970-01-01T00:00:00.000Z";
+    const activeSince = new Date(Date.now() - 35_000).toISOString();
+    const [participantRows, transcriptRows, taskRows, decisionRows, signalRows, chatRows, whiteboardRow, actor] = await Promise.all([
+      db.select({ id: participants.id, displayName: participants.displayName, joinedAt: participants.joinedAt, translationConsent: participants.translationConsent, micOn: participants.micOn, cameraOn: participants.cameraOn }).from(participants).where(and(eq(participants.meetingId, meeting.id), gt(participants.lastSeenAt, activeSince))).orderBy(asc(participants.joinedAt)),
+      db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(asc(transcriptSegments.createdAt)).limit(300),
+      db.select().from(tasks).where(eq(tasks.meetingId, meeting.id)).orderBy(asc(tasks.createdAt)).limit(150),
+      db.select().from(decisions).where(eq(decisions.meetingId, meeting.id)).orderBy(asc(decisions.createdAt)).limit(150),
+      canReceiveSignals ? db.select().from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), eq(meetingSignals.toParticipantId, participantId), gt(meetingSignals.createdAt, signalSince))).orderBy(asc(meetingSignals.createdAt)).limit(200) : Promise.resolve([]),
+      db.select().from(liveChatMessages).where(eq(liveChatMessages.meetingId, meeting.id)).orderBy(asc(liveChatMessages.createdAt)).limit(250),
+      db.select().from(whiteboardStates).where(eq(whiteboardStates.meetingId, meeting.id)).limit(1),
+      getActor(),
+    ]);
+
+    return Response.json({
+      meeting: publicMeeting(meeting),
+      participants: participantRows,
+      transcript: transcriptRows,
+      tasks: taskRows.map(({ ownerEmail, ...task }) => { void ownerEmail; return task; }),
+      decisions: decisionRows.map(({ ownerEmail, ...decision }) => { void ownerEmail; return decision; }),
+      signals: signalRows,
+      liveChat: chatRows,
+      whiteboard: whiteboardRow[0] ? { active: whiteboardRow[0].active, strokes: parseStrokes(whiteboardRow[0].strokesJson), updatedByName: whiteboardRow[0].updatedByName } : { active: false, strokes: [], updatedByName: null },
+      canUseAi: actor?.email === meeting.ownerEmail,
+      canHost: actor?.email === meeting.ownerEmail,
+      viewer: actor ? { displayName: actor.displayName, email: actor.email } : null,
+      serverTime: new Date().toISOString(),
+    });
+  } catch (error) {
+    return routeError(error);
+  }
+}
+
+export async function POST(request: Request, context: { params: Promise<{ token: string }> }) {
+  try {
+    const { token } = await context.params;
+    const meeting = await findMeeting(token);
+    if (!meeting) return Response.json({ error: "This meeting link is invalid or no longer active" }, { status: 404 });
+
+    if (Number(request.headers.get("content-length") ?? 0) > 128 * 1024) return Response.json({ error: "Room request is too large" }, { status: 413 });
+    const payload = (await request.json()) as Record<string, unknown>;
+    const action = typeof payload.action === "string" ? payload.action : "";
+    const db = getDb();
+    const now = new Date().toISOString();
+
+    if (action === "cancel_scheduled") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can cancel this meeting" }, { status: 403 });
+      if (meeting.status !== "scheduled" || !meeting.scheduledAt || new Date(meeting.scheduledAt).getTime() <= Date.now()) return Response.json({ error: "Only a future scheduled meeting can be cancelled" }, { status: 409 });
+      await db.update(meetings).set({ status: "ended", endedAt: now, updatedAt: now }).where(eq(meetings.id, meeting.id));
+      return Response.json({ ok: true, endedAt: now });
+    }
+
+    if (action === "join") {
+      const participantId = safeId(payload.participantId);
+      const participantSecret = safeSecret(payload.participantSecret);
+      const displayName = clean(payload.displayName, 60);
+      if (!participantId || !participantSecret || !displayName) return Response.json({ error: "A valid name and secure session are required to join" }, { status: 400 });
+      if (meeting.status === "ended") return Response.json({ error: "This meeting has ended" }, { status: 410 });
+      if (meeting.status === "scheduled" && meeting.scheduledAt && new Date(meeting.scheduledAt).getTime() > Date.now()) return Response.json({ error: "This meeting has not started yet" }, { status: 423 });
+      const actor = await getActor();
+      const inserted = await db.insert(participants).values({
+        id: participantId,
+        meetingId: meeting.id,
+        displayName,
+        email: actor?.email ?? null,
+        sessionSecretHash: await hashSecret(participantSecret),
+        translationConsent: payload.translationConsent === true,
+        micOn: payload.micOn !== false,
+        cameraOn: payload.cameraOn !== false,
+        lastSeenAt: now,
+      }).onConflictDoNothing().returning({ id: participants.id });
+      if (!inserted.length) return Response.json({ error: "Secure participant session could not be created; please try joining again" }, { status: 409 });
+      if (meeting.status === "scheduled") {
+        await db.update(meetings).set({ status: "live", startedAt: now, updatedAt: now }).where(eq(meetings.id, meeting.id));
+      }
+      return Response.json({ ok: true });
+    }
+
+    const participantId = safeId(payload.participantId);
+    const participantSecret = safeSecret(payload.participantSecret);
+    const participant = participantId
+      ? (await db.select().from(participants).where(and(eq(participants.id, participantId), eq(participants.meetingId, meeting.id))).limit(1))[0]
+      : null;
+    if (!participant || !participantSecret || !(await secretMatches(participantSecret, participant.sessionSecretHash))) return Response.json({ error: "Join the room before contributing" }, { status: 403 });
+    if (meeting.status === "ended") return Response.json({ error: "This meeting has ended" }, { status: 410 });
+
+    if (action === "heartbeat") {
+      const displayName = clean(payload.displayName, 60) || participant.displayName;
+      await db.update(participants).set({ displayName, micOn: payload.micOn !== false, cameraOn: payload.cameraOn !== false, lastSeenAt: now }).where(and(eq(participants.id, participant.id), eq(participants.meetingId, meeting.id)));
+      return Response.json({ ok: true });
+    }
+
+    if (action === "leave") {
+      await db.delete(participants).where(and(eq(participants.id, participant.id), eq(participants.meetingId, meeting.id)));
+      return Response.json({ ok: true });
+    }
+
+    if (action === "end") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can end this meeting" }, { status: 403 });
+      await db.update(meetings).set({ status: "ended", endedAt: now, updatedAt: now }).where(eq(meetings.id, meeting.id));
+      return Response.json({ ok: true, endedAt: now });
+    }
+
+    if (action === "signal") {
+      const toParticipantId = safeId(payload.toParticipantId);
+      const signalType = typeof payload.signalType === "string" && ["offer", "answer", "candidate"].includes(payload.signalType) ? payload.signalType : "";
+      const signalPayload = typeof payload.payload === "string" ? payload.payload.slice(0, 80_000) : "";
+      if (!toParticipantId || !signalType || !signalPayload) return Response.json({ error: "Invalid meeting signal" }, { status: 400 });
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId, signalType, payload: signalPayload, createdAt: now });
+      return Response.json({ ok: true });
+    }
+
+    if (action === "media_state") {
+      await db.update(participants).set({ micOn: payload.micOn !== false, cameraOn: payload.cameraOn !== false, lastSeenAt: now }).where(and(eq(participants.id, participant.id), eq(participants.meetingId, meeting.id)));
+      return Response.json({ ok: true });
+    }
+
+    if (action === "host_media_control") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can control participant media" }, { status: 403 });
+      const command = typeof payload.command === "string" && ["mute", "camera_off", "request_unmute"].includes(payload.command) ? payload.command : "";
+      const target = payload.target === "all" ? "all" : safeId(payload.target);
+      if (!command || !target) return Response.json({ error: "Invalid host media control" }, { status: 400 });
+      const activeSince = new Date(Date.now() - 35_000).toISOString();
+      const activeParticipants = await db.select({ id: participants.id }).from(participants).where(and(eq(participants.meetingId, meeting.id), gt(participants.lastSeenAt, activeSince)));
+      const targetIds = activeParticipants.map((row) => row.id).filter((id) => id !== participant.id && (target === "all" || id === target));
+      if (!targetIds.length) return Response.json({ error: "No active participant matched this control" }, { status: 404 });
+      const signalType = command === "mute" ? "host_mute" : command === "camera_off" ? "host_camera_off" : "host_unmute_request";
+      await db.insert(meetingSignals).values(targetIds.map((toParticipantId, index) => ({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId, signalType, payload: "{}", createdAt: new Date(Date.now() + index).toISOString() })));
+      if (command === "mute" || command === "camera_off") {
+        await Promise.all(targetIds.map((id) => db.update(participants).set(command === "mute" ? { micOn: false } : { cameraOn: false }).where(eq(participants.id, id))));
+      }
+      return Response.json({ ok: true, affected: targetIds.length });
+    }
+
+    if (action === "transcript") {
+      const content = clean(payload.content, 2_000);
+      if (!content) return Response.json({ error: "Transcript text is required" }, { status: 400 });
+      const [segment] = await db.insert(transcriptSegments).values({
+        id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id, speakerName: participant.displayName, content,
+      }).returning();
+      return Response.json({ segment }, { status: 201 });
+    }
+
+    if (action === "task") {
+      const title = clean(payload.title, 300);
+      const assignee = clean(payload.assignee, 80);
+      const assigneeEmail = clean(payload.assigneeEmail, 180).toLowerCase() || null;
+      const deadline = clean(payload.deadline, 80) || null;
+      if (!title || !assignee) return Response.json({ error: "Task and assignee are required" }, { status: 400 });
+      if (assigneeEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(assigneeEmail)) return Response.json({ error: "Enter a valid assignee email" }, { status: 400 });
+      const taskId = crypto.randomUUID();
+      const [task] = await db.insert(tasks).values({
+        id: taskId,
+        meetingId: meeting.id,
+        ownerEmail: meeting.ownerEmail,
+        title,
+        assignee,
+        assigneeEmail,
+        deadline,
+        priority: payload.priority === "urgent" ? "urgent" : "normal",
+        createdByName: participant.displayName,
+        sourceTimestamp: clean(payload.sourceTimestamp, 16) || null,
+        emailStatus: assigneeEmail ? "pending" : "not_requested",
+      }).returning();
+
+      let emailStatus = task.emailStatus;
+      if (assigneeEmail) {
+        emailStatus = await sendTaskEmail({ to: assigneeEmail, assignee, task: title, deadline, meetingTitle: meeting.title, createdBy: participant.displayName });
+        await db.update(tasks).set({ emailStatus, updatedAt: now }).where(eq(tasks.id, taskId));
+      }
+      return Response.json({ task: { ...task, emailStatus } }, { status: 201 });
+    }
+
+    if (action === "decision") {
+      const title = clean(payload.title, 400);
+      const decisionOwner = clean(payload.decisionOwner, 80) || participant.displayName;
+      if (!title) return Response.json({ error: "Decision text is required" }, { status: 400 });
+      const [decision] = await db.insert(decisions).values({
+        id: crypto.randomUUID(), meetingId: meeting.id, ownerEmail: meeting.ownerEmail, title, decisionOwner, createdByName: participant.displayName, sourceTimestamp: clean(payload.sourceTimestamp, 16) || null,
+      }).returning();
+      return Response.json({ decision }, { status: 201 });
+    }
+
+    if (action === "chat") {
+      const content = clean(payload.content, 1_000);
+      if (!content) return Response.json({ error: "Message text is required" }, { status: 400 });
+      const [message] = await db.insert(liveChatMessages).values({
+        id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id,
+        senderName: participant.displayName, content,
+      }).returning();
+      return Response.json({ message }, { status: 201 });
+    }
+
+    if (action === "whiteboard_toggle") {
+      const active = payload.active === true;
+      await db.insert(whiteboardStates).values({ meetingId: meeting.id, active, updatedByName: participant.displayName, updatedAt: now })
+        .onConflictDoUpdate({ target: whiteboardStates.meetingId, set: { active, updatedByName: participant.displayName, updatedAt: now } });
+      return Response.json({ ok: true, active });
+    }
+
+    if (action === "whiteboard_stroke") {
+      const stroke = sanitizeStroke(payload.stroke);
+      if (!stroke) return Response.json({ error: "Invalid whiteboard stroke" }, { status: 400 });
+      const [existing] = await db.select().from(whiteboardStates).where(eq(whiteboardStates.meetingId, meeting.id)).limit(1);
+      const strokes = existing ? parseStrokes(existing.strokesJson) : [];
+      strokes.push(stroke);
+      const next = strokes.slice(-400);
+      await db.insert(whiteboardStates).values({ meetingId: meeting.id, active: true, strokesJson: JSON.stringify(next), updatedByName: participant.displayName, updatedAt: now })
+        .onConflictDoUpdate({ target: whiteboardStates.meetingId, set: { active: true, strokesJson: JSON.stringify(next), updatedByName: participant.displayName, updatedAt: now } });
+      return Response.json({ ok: true, stroke });
+    }
+
+    if (action === "whiteboard_clear") {
+      await db.insert(whiteboardStates).values({ meetingId: meeting.id, active: true, strokesJson: "[]", updatedByName: participant.displayName, updatedAt: now })
+        .onConflictDoUpdate({ target: whiteboardStates.meetingId, set: { active: true, strokesJson: "[]", updatedByName: participant.displayName, updatedAt: now } });
+      return Response.json({ ok: true });
+    }
+
+    return Response.json({ error: "Unsupported room action" }, { status: 400 });
+  } catch (error) {
+    return routeError(error);
+  }
+}
+
+async function findMeeting(token: string) {
+  const safeToken = token.trim().slice(0, 80);
+  if (!/^[A-Za-z0-9_-]{24,80}$/.test(safeToken)) return null;
+  return (await getDb().select().from(meetings).where(eq(meetings.inviteToken, safeToken)).limit(1))[0] ?? null;
+}
+
+function publicMeeting(meeting: typeof meetings.$inferSelect) {
+  return {
+    id: meeting.id,
+    title: meeting.title,
+    roomCode: meeting.roomCode,
+    status: meeting.status,
+    scheduledAt: meeting.scheduledAt,
+    startedAt: meeting.startedAt,
+    endedAt: meeting.endedAt,
+  };
+}
+
+function clean(value: unknown, max: number) {
+  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
+}
+
+function safeId(value: unknown) {
+  const id = typeof value === "string" ? value.slice(0, 80) : "";
+  return /^[A-Za-z0-9_-]{8,80}$/.test(id) ? id : "";
+}
+
+function safeSecret(value: unknown) {
+  const secret = typeof value === "string" ? value : "";
+  return /^[A-Fa-f0-9]{64}$/.test(secret) ? secret.toLowerCase() : "";
+}
+
+async function hashSecret(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function secretMatches(secret: string, expectedHash: string) {
+  const actual = await hashSecret(secret);
+  if (!expectedHash || actual.length !== expectedHash.length) return false;
+  let mismatch = 0;
+  for (let index = 0; index < actual.length; index += 1) mismatch |= actual.charCodeAt(index) ^ expectedHash.charCodeAt(index);
+  return mismatch === 0;
+}
+
+type WhiteboardStroke = { id: string; color: string; width: number; points: Array<{ x: number; y: number }> };
+function parseStrokes(value: string): WhiteboardStroke[] {
+  try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed.slice(-400) : []; } catch { return []; }
+}
+function sanitizeStroke(value: unknown): WhiteboardStroke | null {
+  const row = value as Partial<WhiteboardStroke> | null;
+  if (!row || !Array.isArray(row.points) || row.points.length < 2 || row.points.length > 500) return null;
+  const colors = ["#8b5cf6", "#ef4444", "#22c55e", "#2563eb", "#111827"];
+  const points = row.points.map((point) => ({ x: Number(point.x), y: Number(point.y) })).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y) && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1);
+  if (points.length < 2) return null;
+  return { id: safeId(row.id) || crypto.randomUUID(), color: colors.includes(row.color ?? "") ? row.color! : colors[0], width: Math.min(12, Math.max(1, Number(row.width) || 3)), points };
+}

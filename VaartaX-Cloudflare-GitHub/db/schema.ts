@@ -1,0 +1,217 @@
+import { sql } from "drizzle-orm";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+
+export const users = sqliteTable("users", {
+  email: text("email").primaryKey(),
+  displayName: text("display_name").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+export const authCodes = sqliteTable(
+  "auth_codes",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    displayName: text("display_name"),
+    mode: text("mode").notNull(),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    usedAt: text("used_at"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [index("auth_codes_email_created_idx").on(table.email, table.createdAt)],
+);
+
+export const authSessions = sqliteTable(
+  "auth_sessions",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    uniqueIndex("auth_sessions_token_hash_idx").on(table.tokenHash),
+    index("auth_sessions_email_idx").on(table.email),
+  ],
+);
+
+export const meetings = sqliteTable(
+  "meetings",
+  {
+    id: text("id").primaryKey(),
+    ownerEmail: text("owner_email").notNull(),
+    title: text("title").notNull(),
+    scheduledAt: text("scheduled_at"),
+    startedAt: text("started_at"),
+    endedAt: text("ended_at"),
+    status: text("status").notNull().default("scheduled"),
+    inviteToken: text("invite_token").notNull(),
+    roomCode: text("room_code").notNull(),
+    transcriptStatus: text("transcript_status").notNull().default("ready"),
+    aiProcessedSegmentCount: integer("ai_processed_segment_count").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("meetings_owner_created_idx").on(table.ownerEmail, table.createdAt),
+    uniqueIndex("meetings_invite_token_idx").on(table.inviteToken),
+  ],
+);
+
+export const meetingInvites = sqliteTable(
+  "meeting_invites",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    email: text("email").notNull(),
+    role: text("role").notNull().default("participant"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    uniqueIndex("meeting_invites_meeting_email_idx").on(table.meetingId, table.email),
+    index("meeting_invites_email_idx").on(table.email),
+  ],
+);
+
+export const participants = sqliteTable(
+  "participants",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    displayName: text("display_name").notNull(),
+    email: text("email"),
+    sessionSecretHash: text("session_secret_hash").notNull().default(""),
+    translationConsent: integer("translation_consent", { mode: "boolean" }).notNull().default(false),
+    micOn: integer("mic_on", { mode: "boolean" }).notNull().default(true),
+    cameraOn: integer("camera_on", { mode: "boolean" }).notNull().default(true),
+    joinedAt: text("joined_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    lastSeenAt: text("last_seen_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [index("participants_meeting_seen_idx").on(table.meetingId, table.lastSeenAt)],
+);
+
+export const transcriptSegments = sqliteTable(
+  "transcript_segments",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    participantId: text("participant_id").notNull(),
+    speakerName: text("speaker_name").notNull(),
+    content: text("content").notNull(),
+    isFinal: integer("is_final", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [index("transcript_meeting_created_idx").on(table.meetingId, table.createdAt)],
+);
+
+export const tasks = sqliteTable(
+  "tasks",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    ownerEmail: text("owner_email").notNull(),
+    title: text("title").notNull(),
+    assignee: text("assignee").notNull(),
+    assigneeEmail: text("assignee_email"),
+    deadline: text("deadline"),
+    priority: text("priority").notNull().default("normal"),
+    status: text("status").notNull().default("open"),
+    createdByName: text("created_by_name").notNull(),
+    sourceTimestamp: text("source_timestamp"),
+    emailStatus: text("email_status").notNull().default("not_requested"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("tasks_owner_status_idx").on(table.ownerEmail, table.status),
+    index("tasks_meeting_idx").on(table.meetingId),
+  ],
+);
+
+export const decisions = sqliteTable(
+  "decisions",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    ownerEmail: text("owner_email").notNull(),
+    title: text("title").notNull(),
+    decisionOwner: text("decision_owner").notNull(),
+    createdByName: text("created_by_name").notNull().default("Manual"),
+    sourceTimestamp: text("source_timestamp"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("decisions_owner_created_idx").on(table.ownerEmail, table.createdAt),
+    index("decisions_meeting_created_idx").on(table.meetingId, table.createdAt),
+  ],
+);
+
+export const meetingSignals = sqliteTable(
+  "meeting_signals",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    fromParticipantId: text("from_participant_id").notNull(),
+    toParticipantId: text("to_participant_id").notNull(),
+    signalType: text("signal_type").notNull(),
+    payload: text("payload").notNull(),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [index("signals_recipient_created_idx").on(table.meetingId, table.toParticipantId, table.createdAt)],
+);
+
+export const meetingChat = sqliteTable(
+  "meeting_chat",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    ownerEmail: text("owner_email").notNull(),
+    role: text("role").notNull(),
+    content: text("content").notNull(),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [index("meeting_chat_created_idx").on(table.meetingId, table.createdAt)],
+);
+
+export const liveChatMessages = sqliteTable(
+  "live_chat_messages",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    participantId: text("participant_id").notNull(),
+    senderName: text("sender_name").notNull(),
+    content: text("content").notNull(),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [index("live_chat_meeting_created_idx").on(table.meetingId, table.createdAt)],
+);
+
+export const whiteboardStates = sqliteTable("whiteboard_states", {
+  meetingId: text("meeting_id").primaryKey(),
+  active: integer("active", { mode: "boolean" }).notNull().default(false),
+  strokesJson: text("strokes_json").notNull().default("[]"),
+  updatedByName: text("updated_by_name"),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+export const recordings = sqliteTable(
+  "recordings",
+  {
+    id: text("id").primaryKey(),
+    meetingId: text("meeting_id"),
+    ownerEmail: text("owner_email").notNull(),
+    objectKey: text("object_key").notNull(),
+    fileName: text("file_name").notNull(),
+    contentType: text("content_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    status: text("status").notNull().default("queued"),
+    platform: text("platform").notNull().default("other"),
+    errorMessage: text("error_message"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [index("recordings_owner_created_idx").on(table.ownerEmail, table.createdAt)],
+);

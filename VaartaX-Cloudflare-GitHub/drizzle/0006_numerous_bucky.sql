@@ -1,0 +1,1 @@
+ALTER TABLE `participants` ADD `translation_consent` integer DEFAULT false NOT NULL;
