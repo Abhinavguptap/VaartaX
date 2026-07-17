@@ -8,12 +8,15 @@
   "keep_vars": true,
   "d1_databases": [
     {
-      "binding": "DB"
+      "binding": "DB",
+      "database_name": "vaartax-db",
+      "database_id": "d8aa0c31-a519-4682-8d3d-e13dcfacf95a"
     }
   ],
   "r2_buckets": [
     {
-      "binding": "BUCKET"
+      "binding": "BUCKET",
+      "bucket_name": "vaartax-recordings"
     }
   ],
   "vars": {
