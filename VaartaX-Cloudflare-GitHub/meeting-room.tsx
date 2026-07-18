@@ -739,7 +739,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   if (!wantsToEnd) return;
 
   const shouldEndForEveryone = window.confirm(
-    "Who should leave the meeting?\n\nPress OK: End for everyone\nPress Cancel: Leave only for me",
+    "Press OK to end for everyone. Press Cancel to leave only for me.",
   );
 
   if (shouldEndForEveryone) {
