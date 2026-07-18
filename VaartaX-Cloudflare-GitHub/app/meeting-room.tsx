@@ -721,11 +721,33 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     peers.current.forEach((peer) => peer.close()); await playMeetingEndedSound(); window.location.href = "/";
   };
   const endForEveryone = async () => {
-    if (!window.confirm("End this meeting for everyone?")) return;
-    await post({ action: "end", participantId: participantId.current });
-    stopLiveTranslation();
-    recorder.current?.stop(); recognition.current?.stop(); localStream.current?.getTracks().forEach((track) => track.stop());
-    await playMeetingEndedSound(); setJoined(false); await fetchRoom(); setNotice("You ended this meeting for everyone.");
+  await post({ action: "end", participantId: participantId.current });
+  stopLiveTranslation();
+  recorder.current?.stop();
+  recognition.current?.stop();
+  localStream.current?.getTracks().forEach((track) => track.stop());
+  await playMeetingEndedSound();
+  setJoined(false);
+  await fetchRoom();
+  setNotice("You ended this meeting for everyone.");
+  };
+  const handleHostHangup = async () => {
+  const endEveryone = window.confirm(
+    "End this meeting for everyone?\n\nPress OK: End for everyone\nPress Cancel: Choose whether to leave only for yourself.",
+  );
+
+  if (endEveryone) {
+    await endForEveryone();
+    return;
+  }
+
+  const leaveOnlyMe = window.confirm(
+    "Leave this meeting only for yourself?\n\nPress OK: Leave only for me\nPress Cancel: Continue meeting",
+  );
+
+  if (leaveOnlyMe) {
+    await leave();
+  }
   };
   const toggleRecording = () => {
     if (recording) { recorder.current?.stop(); return; }
@@ -782,7 +804,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
-        <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={listening ? "transcribing" : ""} onClick={listening ? stopListening : startListening} aria-label="Toggle live transcript"><Radio size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? endForEveryone : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
+        <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={listening ? "transcribing" : ""} onClick={listening ? stopListening : startListening} aria-label="Toggle live transcript"><Radio size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? () => void handleHostHangup() : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
       </section>
       <aside className="live-panel">
         <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
