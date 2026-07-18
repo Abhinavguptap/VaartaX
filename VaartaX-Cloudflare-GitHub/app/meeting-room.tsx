@@ -747,7 +747,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   } else {
     await leave();
   }
-};
+  };
   const toggleRecording = () => {
     if (recording) { recorder.current?.stop(); return; }
     if (!localStream.current || !window.MediaRecorder) { setNotice("Recording is unavailable until your camera or microphone is enabled."); return; }
