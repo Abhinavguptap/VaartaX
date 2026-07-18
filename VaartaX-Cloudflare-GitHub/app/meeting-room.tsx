@@ -308,7 +308,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
-          translationConfig: { targetLanguageCode: language, echoTargetLanguage: true },
+          translationConfig: { targetLanguageCode: language, echoTargetLanguage: false },
         },
         callbacks: {
           onopen: () => { if (translationGeneration.current === generation) setTranslationStatus("live"); },
