@@ -732,23 +732,22 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   setNotice("You ended this meeting for everyone.");
   };
   const handleHostHangup = async () => {
-  const endEveryone = window.confirm(
-    "End this meeting for everyone?\n\nPress OK: End for everyone\nPress Cancel: Choose whether to leave only for yourself.",
+  const wantsToEnd = window.confirm(
+    "Do you want to end the meeting?",
   );
 
-  if (endEveryone) {
+  if (!wantsToEnd) return;
+
+  const shouldEndForEveryone = window.confirm(
+    "Who should leave the meeting?,
+  );
+
+  if (shouldEndForEveryone) {
     await endForEveryone();
-    return;
-  }
-
-  const leaveOnlyMe = window.confirm(
-    "Leave this meeting only for yourself?\n\nPress OK: Leave only for me\nPress Cancel: Continue meeting",
-  );
-
-  if (leaveOnlyMe) {
+  } else {
     await leave();
   }
-  };
+};
   const toggleRecording = () => {
     if (recording) { recorder.current?.stop(); return; }
     if (!localStream.current || !window.MediaRecorder) { setNotice("Recording is unavailable until your camera or microphone is enabled."); return; }
