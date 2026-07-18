@@ -154,26 +154,43 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   };
 
   const playTranslatedAudio = (base64: string) => {
-    const context = translationOutputContext.current;
-    if (!context || !base64) return;
-    if (context.state === "suspended") void context.resume();
-    const bytes = base64ToBytes(base64);
-    if (bytes.byteLength < 2) return;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const frameCount = Math.floor(bytes.byteLength / 2);
-    const audioBuffer = context.createBuffer(1, frameCount, 24_000);
-    const channel = audioBuffer.getChannelData(0);
-    for (let index = 0; index < frameCount; index += 1) channel[index] = view.getInt16(index * 2, true) / 32768;
-    const source = context.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(context.destination);
-    const startsAt = Math.max(context.currentTime + 0.035, translationPlaybackTime.current);
-    translationPlaybackTime.current = startsAt + audioBuffer.duration;
-    translationPlaybackSources.current.add(source);
-    source.onended = () => translationPlaybackSources.current.delete(source);
-    source.start(startsAt);
-  };
+  const context = translationOutputContext.current;
+  if (!context || !base64) return;
 
+  if (context.state === "suspended") void context.resume();
+
+  // Never let old translated audio build up.
+  // If the queue is more than 1.5 seconds behind, discard it and stay live.
+  if (translationPlaybackTime.current - context.currentTime > 1.5) {
+    stopTranslationPlayback();
+  }
+
+  const bytes = base64ToBytes(base64);
+  if (bytes.byteLength < 2) return;
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const frameCount = Math.floor(bytes.byteLength / 2);
+  const audioBuffer = context.createBuffer(1, frameCount, 24_000);
+  const channel = audioBuffer.getChannelData(0);
+
+  for (let index = 0; index < frameCount; index += 1) {
+    channel[index] = view.getInt16(index * 2, true) / 32768;
+  }
+
+  const source = context.createBufferSource();
+  source.buffer = audioBuffer;
+  source.connect(context.destination);
+
+  const startsAt = Math.max(
+    context.currentTime + 0.02,
+    translationPlaybackTime.current,
+  );
+
+  translationPlaybackTime.current = startsAt + audioBuffer.duration;
+  translationPlaybackSources.current.add(source);
+  source.onended = () => translationPlaybackSources.current.delete(source);
+  source.start(startsAt);
+};
   const handleLiveTranslationMessage = (message: LiveServerMessage) => {
     const content = message.serverContent;
     if (!content) return;
