@@ -14,7 +14,15 @@ import {
 } from "lucide-react";
 
 type Meeting = { id: string; title: string; roomCode: string; status: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null };
-type Participant = { id: string; displayName: string; joinedAt: string; translationConsent: boolean; micOn: boolean; cameraOn: boolean };
+type Participant = {
+  id: string;
+  displayName: string;
+  joinedAt: string;
+  translationConsent: boolean;
+  micOn: boolean;
+  cameraOn: boolean;
+  isHost: boolean;
+};
 type Segment = { id: string; participantId: string; speakerName: string; content: string; createdAt: string };
 type RoomTask = { id: string; title: string; assignee: string; assigneeEmail: string | null; deadline: string | null; status: string; emailStatus: string; createdByName: string; createdAt: string };
 type RoomDecision = { id: string; title: string; decisionOwner: string; createdByName: string; createdAt: string };
@@ -55,6 +63,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [screenSharing, setScreenSharing] = useState(false);
   const [chatMessage, setChatMessage] = useState("");
   const [hostControlsOpen, setHostControlsOpen] = useState(false);
+  const [participantsOpen, setParticipantsOpen] = useState(false);
   const [mediaRequest, setMediaRequest] = useState<"mic" | null>(null);
   const [joining, setJoining] = useState(false);
   const [translationConsent, setTranslationConsent] = useState(false);
@@ -789,7 +798,14 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const others = room.participants.filter((person) => person.id !== currentParticipantId);
   const translationSpeakerCount = others.filter((person) => person.translationConsent && remoteStreams[person.id]?.getAudioTracks().length).length;
   return <main className="meeting-shell">
-    <header className="meeting-header"><div><button className="vx-icon" onClick={() => void leave()} aria-label="Leave to dashboard"><ArrowLeft size={19} /></button><div><span><i /> LIVE</span><strong>{room.meeting.title}</strong></div></div><div><code>{room.meeting.roomCode}</code><button className="btn btn-glass compact" onClick={copyLink}><Copy size={15} /> Invite</button>{room.canHost ? <button className={`btn btn-glass compact host-control-trigger ${hostControlsOpen ? "active" : ""}`} onClick={() => setHostControlsOpen((value) => !value)}><SlidersHorizontal size={15} /> Host controls</button> : null}<span className="participant-count"><Users size={16} /> {room.participants.length}</span></div></header>
+    <header className="meeting-header"><div><button className="vx-icon" onClick={() => void leave()} aria-label="Leave to dashboard"><ArrowLeft size={19} /></button><div><span><i /> LIVE</span><strong>{room.meeting.title}</strong></div></div><div><code>{room.meeting.roomCode}</code><button className="btn btn-glass compact" onClick={copyLink}><Copy size={15} /> Invite</button>{room.canHost ? <button className={`btn btn-glass compact host-control-trigger ${hostControlsOpen ? "active" : ""}`} onClick={() => setHostControlsOpen((value) => !value)}><SlidersHorizontal size={15} /> Host controls</button> : null}<button
+  className={`participant-count ${participantsOpen ? "active" : ""}`}
+  onClick={() => setParticipantsOpen((value) => !value)}
+  aria-label="Show participants"
+  aria-expanded={participantsOpen}
+>
+  <Users size={16} /> {room.participants.length}
+</button></div></header>
     {room.canHost && hostControlsOpen ? <HostMediaControls participants={room.participants} currentParticipantId={currentParticipantId} micOn={micOn} cameraOn={cameraOn} onToggleMyMic={toggleMic} onToggleMyCamera={toggleCamera} onControl={hostMediaControl} onClose={() => setHostControlsOpen(false)} /> : null}
     {translationOpen ? <LiveTranslationPopover enabled={translationEnabled} status={translationStatus} language={targetLanguage} speakerCount={translationSpeakerCount} onLanguage={(language) => { setTargetLanguage(language); if (translationEnabled) void startLiveTranslation(language); }} onToggle={() => translationEnabled ? stopLiveTranslation() : void startLiveTranslation()} onClose={() => setTranslationOpen(false)} /> : null}
     {mediaRequest === "mic" ? <div className="media-request"><Mic size={19} /><div><strong>The host asked you to unmute</strong><small>Your microphone stays off until you approve.</small></div><button className="btn btn-primary compact" onClick={() => void acceptUnmuteRequest()}>Unmute</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline unmute request"><X size={17} /></button></div> : null}
