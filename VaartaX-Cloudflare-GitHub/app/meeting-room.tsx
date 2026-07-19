@@ -807,6 +807,13 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   <Users size={16} /> {room.participants.length}
 </button></div></header>
     {room.canHost && hostControlsOpen ? <HostMediaControls participants={room.participants} currentParticipantId={currentParticipantId} micOn={micOn} cameraOn={cameraOn} onToggleMyMic={toggleMic} onToggleMyCamera={toggleCamera} onControl={hostMediaControl} onClose={() => setHostControlsOpen(false)} /> : null}
+    {participantsOpen ? (
+  <ParticipantDrawer
+    participants={room.participants}
+    currentParticipantId={currentParticipantId}
+    onClose={() => setParticipantsOpen(false)}
+  />
+) : null}
     {translationOpen ? <LiveTranslationPopover enabled={translationEnabled} status={translationStatus} language={targetLanguage} speakerCount={translationSpeakerCount} onLanguage={(language) => { setTargetLanguage(language); if (translationEnabled) void startLiveTranslation(language); }} onToggle={() => translationEnabled ? stopLiveTranslation() : void startLiveTranslation()} onClose={() => setTranslationOpen(false)} /> : null}
     {mediaRequest === "mic" ? <div className="media-request"><Mic size={19} /><div><strong>The host asked you to unmute</strong><small>Your microphone stays off until you approve.</small></div><button className="btn btn-primary compact" onClick={() => void acceptUnmuteRequest()}>Unmute</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline unmute request"><X size={17} /></button></div> : null}
     <div className="meeting-body">
@@ -880,7 +887,50 @@ function LiveTranslationPopover({ enabled, status, language, speakerCount, onLan
     </div>
   </section>;
 }
+function ParticipantDrawer({
+  participants,
+  currentParticipantId,
+  onClose,
+}: {
+  participants: Participant[];
+  currentParticipantId: string;
+  onClose: () => void;
+}) {
+  return (
+    <section className="participants-drawer">
+      <header>
+        <div>
+          <Users size={19} />
+          <span>
+            <strong>Participants</strong>
+            <small>{participants.length} in this meeting</small>
+          </span>
+        </div>
+        <button className="vx-icon" onClick={onClose}><X size={17} /></button>
+      </header>
 
+      <div className="participants-drawer-list">
+        {[...participants]
+          .sort((a, b) => Number(b.isHost) - Number(a.isHost))
+          .map((person) => (
+            <article key={person.id}>
+              <span className="profile-initials">{initials(person.displayName)}</span>
+              <div>
+                <strong>
+                  {person.displayName}
+                  {person.isHost ? " (Host)" : ""}
+                  {person.id === currentParticipantId ? " (You)" : ""}
+                </strong>
+                <small>
+                  {person.micOn ? "Mic on" : "Muted"} · {person.cameraOn ? "Camera on" : "Camera off"}
+                </small>
+              </div>
+            </article>
+          ))}
+      </div>
+    </section>
+  );
+}
 function HostMediaControls({ participants, currentParticipantId, micOn, cameraOn, onToggleMyMic, onToggleMyCamera, onControl, onClose }: { participants: Participant[]; currentParticipantId: string; micOn: boolean; cameraOn: boolean; onToggleMyMic: () => Promise<void>; onToggleMyCamera: () => Promise<void>; onControl: (target: string, command: "mute" | "camera_off" | "request_unmute") => Promise<void>; onClose: () => void }) {
   const others = participants.filter((person) => person.id !== currentParticipantId);
   return <section className="host-controls-popover"><header><div><UserCog size={19} /><span><strong>Host media controls</strong><small>Manage active participants</small></span></div><button className="vx-icon" onClick={onClose} aria-label="Close host controls"><X size={17} /></button></header><div className="host-own-controls"><span><strong>My microphone and camera</strong><small>Control your own devices separately</small></span><button className={`media-chip ${micOn ? "on" : "off"}`} onClick={() => void onToggleMyMic()}>{micOn ? <Mic size={14} /> : <MicOff size={14} />}{micOn ? "Mute me" : "Unmute me"}</button><button className={`media-chip ${cameraOn ? "on" : "off"}`} onClick={() => void onToggleMyCamera()}>{cameraOn ? <Camera size={14} /> : <CameraOff size={14} />}{cameraOn ? "Camera off" : "Camera on"}</button></div>{others.length ? <><div className="host-all-controls"><button onClick={() => void onControl("all", "mute")}><MicOff size={15} /> Mute everyone</button><button onClick={() => void onControl("all", "request_unmute")}><Mic size={15} /> Ask everyone to unmute</button><button onClick={() => void onControl("all", "camera_off")}><CameraOff size={15} /> Switch off all cameras</button></div><div className="host-participant-list">{others.map((person) => <article key={person.id}><span className="profile-initials">{initials(person.displayName)}</span><div><strong>{person.displayName}</strong><small>{person.micOn ? "Mic on" : "Muted"} · {person.cameraOn ? "Camera on" : "Camera off"}</small></div><button className="media-icon" onClick={() => void onControl(person.id, person.micOn ? "mute" : "request_unmute")} aria-label={person.micOn ? `Mute ${person.displayName}` : `Ask ${person.displayName} to unmute`}>{person.micOn ? <Mic size={15} /> : <MicOff size={15} />}</button><button className="media-icon" disabled={!person.cameraOn} onClick={() => void onControl(person.id, "camera_off")} aria-label={`Switch off ${person.displayName}'s camera`}>{person.cameraOn ? <Camera size={15} /> : <CameraOff size={15} />}</button></article>)}</div></> : <div className="host-controls-empty"><Users size={22} /><p>Participant controls will appear when someone joins.</p></div>}<footer>For privacy, VaartaX can mute or switch off cameras immediately. Turning a participant&apos;s microphone back on requires their approval.</footer></section>;
