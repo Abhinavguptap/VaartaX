@@ -24,7 +24,15 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
     const signalSince = url.searchParams.get("signalSince") ?? "1970-01-01T00:00:00.000Z";
     const activeSince = new Date(Date.now() - 35_000).toISOString();
     const [participantRows, transcriptRows, taskRows, decisionRows, signalRows, chatRows, whiteboardRow, actor] = await Promise.all([
-      db.select({ id: participants.id, displayName: participants.displayName, joinedAt: participants.joinedAt, translationConsent: participants.translationConsent, micOn: participants.micOn, cameraOn: participants.cameraOn }).from(participants).where(and(eq(participants.meetingId, meeting.id), gt(participants.lastSeenAt, activeSince))).orderBy(asc(participants.joinedAt)),
+      db.select({
+  id: participants.id,
+  displayName: participants.displayName,
+  email: participants.email,
+  joinedAt: participants.joinedAt,
+  translationConsent: participants.translationConsent,
+  micOn: participants.micOn,
+  cameraOn: participants.cameraOn,
+}).from(participants)
       db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(asc(transcriptSegments.createdAt)).limit(300),
       db.select().from(tasks).where(eq(tasks.meetingId, meeting.id)).orderBy(asc(tasks.createdAt)).limit(150),
       db.select().from(decisions).where(eq(decisions.meetingId, meeting.id)).orderBy(asc(decisions.createdAt)).limit(150),
@@ -36,7 +44,10 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
 
     return Response.json({
       meeting: publicMeeting(meeting),
-      participants: participantRows,
+      participants: participantRows.map(({ email, ...participant }) => ({   
+        ...participant,   
+        isHost: email === meeting.ownerEmail, 
+      })),
       transcript: transcriptRows,
       tasks: taskRows.map(({ ownerEmail, ...task }) => { void ownerEmail; return task; }),
       decisions: decisionRows.map(({ ownerEmail, ...decision }) => { void ownerEmail; return decision; }),
