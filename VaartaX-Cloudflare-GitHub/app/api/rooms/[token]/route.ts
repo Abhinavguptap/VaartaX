@@ -23,57 +23,46 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
     const canReceiveSignals = Boolean(signalParticipant && await secretMatches(participantSecret, signalParticipant.sessionSecretHash));
     const signalSince = url.searchParams.get("signalSince") ?? "1970-01-01T00:00:00.000Z";
     const activeSince = new Date(Date.now() - 35_000).toISOString();
+
     const [
-  participantRows,
-  transcriptRows,
-  taskRows,
-  decisionRows,
-  signalRows,
-  chatRows,
-  whiteboardRow,
-  actor,
-] = await Promise.all([
-  db
-    .select({
-      id: participants.id,
-      displayName: participants.displayName,
-      email: participants.email,
-      joinedAt: participants.joinedAt,
-      translationConsent: participants.translationConsent,
-      micOn: participants.micOn,
-      cameraOn: participants.cameraOn,
-    })
-    .from(participants)
-    .where(
-      and(
-        eq(participants.meetingId, meeting.id),
-        gt(participants.lastSeenAt, activeSince),
-      ),
-    )
-    .orderBy(asc(participants.joinedAt)),
-
-  db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(asc(transcriptSegments.createdAt)).limit(300),
-
-  db.select().from(tasks).where(eq(tasks.meetingId, meeting.id)).orderBy(asc(tasks.createdAt)).limit(150),
-
-  db.select().from(decisions).where(eq(decisions.meetingId, meeting.id)).orderBy(asc(decisions.createdAt)).limit(150),
-
-  canReceiveSignals
-    ? db.select().from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), eq(meetingSignals.toParticipantId, participantId), gt(meetingSignals.createdAt, signalSince))).orderBy(asc(meetingSignals.createdAt)).limit(200)
-    : Promise.resolve([]),
-
-  db.select().from(liveChatMessages).where(eq(liveChatMessages.meetingId, meeting.id)).orderBy(asc(liveChatMessages.createdAt)).limit(250),
-
-  db.select().from(whiteboardStates).where(eq(whiteboardStates.meetingId, meeting.id)).limit(1),
-
-  getActor(),
-]);
+      participantRows,
+      transcriptRows,
+      taskRows,
+      decisionRows,
+      signalRows,
+      chatRows,
+      whiteboardRow,
+      actor,
+    ] = await Promise.all([
+      db
+        .select({
+          id: participants.id,
+          displayName: participants.displayName,
+          email: participants.email,
+          joinedAt: participants.joinedAt,
+          translationConsent: participants.translationConsent,
+          micOn: participants.micOn,
+          cameraOn: participants.cameraOn,
+        })
+        .from(participants)
+        .where(and(eq(participants.meetingId, meeting.id), gt(participants.lastSeenAt, activeSince)))
+        .orderBy(asc(participants.joinedAt)),
+      db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(asc(transcriptSegments.createdAt)).limit(300),
+      db.select().from(tasks).where(eq(tasks.meetingId, meeting.id)).orderBy(asc(tasks.createdAt)).limit(150),
+      db.select().from(decisions).where(eq(decisions.meetingId, meeting.id)).orderBy(asc(decisions.createdAt)).limit(150),
+      canReceiveSignals
+        ? db.select().from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), eq(meetingSignals.toParticipantId, participantId), gt(meetingSignals.createdAt, signalSince))).orderBy(asc(meetingSignals.createdAt)).limit(200)
+        : Promise.resolve([]),
+      db.select().from(liveChatMessages).where(eq(liveChatMessages.meetingId, meeting.id)).orderBy(asc(liveChatMessages.createdAt)).limit(250),
+      db.select().from(whiteboardStates).where(eq(whiteboardStates.meetingId, meeting.id)).limit(1),
+      getActor(),
+    ]);
 
     return Response.json({
       meeting: publicMeeting(meeting),
-      participants: participantRows.map(({ email, ...participant }) => ({   
-        ...participant,   
-        isHost: email === meeting.ownerEmail, 
+      participants: participantRows.map(({ email, ...participant }) => ({
+        ...participant,
+        isHost: email === meeting.ownerEmail,
       })),
       transcript: transcriptRows,
       tasks: taskRows.map(({ ownerEmail, ...task }) => { void ownerEmail; return task; }),
@@ -331,9 +320,16 @@ async function secretMatches(secret: string, expectedHash: string) {
 }
 
 type WhiteboardStroke = { id: string; color: string; width: number; points: Array<{ x: number; y: number }> };
+
 function parseStrokes(value: string): WhiteboardStroke[] {
-  try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed.slice(-400) : []; } catch { return []; }
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.slice(-400) : [];
+  } catch {
+    return [];
+  }
 }
+
 function sanitizeStroke(value: unknown): WhiteboardStroke | null {
   const row = value as Partial<WhiteboardStroke> | null;
   if (!row || !Array.isArray(row.points) || row.points.length < 2 || row.points.length > 500) return null;
