@@ -142,7 +142,24 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 /* Live room */
 .meeting-shell { height: 100vh; overflow: hidden; background: #07050e; }
-.meeting-header { height: 64px; padding: 0 17px; border-bottom: 1px solid rgba(255,255,255,.075); display: flex; align-items: center; justify-content: space-between; background: rgba(14,10,24,.96); }.meeting-header > div { display: flex; align-items: center; gap: 10px; }.meeting-header > div:first-child > div { display: flex; align-items: center; gap: 10px; }.meeting-header > div:first-child span { color: #ff8e83; font-size: 9px; letter-spacing: .12em; font-weight: 800; display: inline-flex; align-items: center; gap: 5px; }.meeting-header strong { font-size: 13px; }.meeting-header code { font-size: 9px; color: #80768c; border: 1px solid var(--line); padding: 5px 7px; border-radius: 7px; }.participant-count { min-height: 35px; display: inline-flex; align-items: center; gap: 6px; color: #93899f; border-left: 1px solid var(--line); padding-left: 11px; font-size: 11px; }
+.meeting-header { height: 64px; padding: 0 17px; border-bottom: 1px solid rgba(255,255,255,.075); display: flex; align-items: center; justify-content: space-between; background: rgba(14,10,24,.96); }.meeting-header > div { display: flex; align-items: center; gap: 10px; }.meeting-header > div:first-child > div { display: flex; align-items: center; gap: 10px; }.meeting-header > div:first-child span { color: #ff8e83; font-size: 9px; letter-spacing: .12em; font-weight: 800; display: inline-flex; align-items: center; gap: 5px; }.meeting-header strong { font-size: 13px; }.meeting-header code { font-size: 9px; color: #80768c; border: 1px solid var(--line); padding: 5px 7px; border-radius: 7px; }.participant-count {
+  min-height: 35px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #93899f;
+  border: 0;
+  border-left: 1px solid var(--line);
+  padding-left: 11px;
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.participant-count:hover,
+.participant-count.active {
+  color: #c7b5fa;
+}
 .meeting-body { height: calc(100vh - 64px); display: grid; grid-template-columns: minmax(0,1fr) 390px; }.video-stage {
   position: relative;
   min-width: 0;
