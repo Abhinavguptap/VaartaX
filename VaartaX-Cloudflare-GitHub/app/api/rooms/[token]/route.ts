@@ -209,9 +209,14 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       const rawContent = clean(payload.content, 2_000);
       if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
       let content = rawContent;
-      try { content = clean(await translateTranscriptToEnglish(rawContent), 2_000) || rawContent; } catch {
+      try {
+  content = clean(
+    await translateTranscriptToEnglish(rawContent),
+    2_000
+  );
+} catch {
   return Response.json(
-    { error: "Transcript translation failed" },
+    { error: "Unable to translate transcript into English." },
     { status: 503 }
   );
 }
