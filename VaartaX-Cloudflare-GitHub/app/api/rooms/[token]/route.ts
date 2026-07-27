@@ -4,6 +4,7 @@ import { decisions, liveChatMessages, meetingSignals, meetings, participants, ta
 import { getActor } from "@/lib/actor";
 import { sendTaskEmail } from "@/lib/email";
 import { routeError } from "@/lib/route-response";
+import { translateTranscriptToEnglish } from "@/lib/openai";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +44,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
           translationConsent: participants.translationConsent,
           micOn: participants.micOn,
           cameraOn: participants.cameraOn,
+          admissionStatus: participants.admissionStatus,
         })
         .from(participants)
         .where(and(eq(participants.meetingId, meeting.id), gt(participants.lastSeenAt, activeSince)))
@@ -60,10 +62,15 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
 
     return Response.json({
       meeting: publicMeeting(meeting),
-      participants: participantRows.map(({ email, ...participant }) => ({
+      participants: participantRows.filter((row) => row.admissionStatus === "admitted").map(({ email, admissionStatus, ...participant }) => ({
         ...participant,
+        admissionStatus,
         isHost: email === meeting.ownerEmail,
       })),
+      waitingParticipants: actor?.email === meeting.ownerEmail
+        ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail }))
+        : [],
+      admissionStatus: participantId ? participantRows.find((row) => row.id === participantId)?.admissionStatus ?? null : null,
       transcript: transcriptRows,
       tasks: taskRows.map(({ ownerEmail, ...task }) => { void ownerEmail; return task; }),
       decisions: decisionRows.map(({ ownerEmail, ...decision }) => { void ownerEmail; return decision; }),
@@ -117,13 +124,14 @@ export async function POST(request: Request, context: { params: Promise<{ token:
         translationConsent: payload.translationConsent === true,
         micOn: payload.micOn !== false,
         cameraOn: payload.cameraOn !== false,
+        admissionStatus: actor?.email === meeting.ownerEmail ? "admitted" : "pending",
         lastSeenAt: now,
       }).onConflictDoNothing().returning({ id: participants.id });
       if (!inserted.length) return Response.json({ error: "Secure participant session could not be created; please try joining again" }, { status: 409 });
       if (meeting.status === "scheduled") {
         await db.update(meetings).set({ status: "live", startedAt: now, updatedAt: now }).where(eq(meetings.id, meeting.id));
       }
-      return Response.json({ ok: true });
+      return Response.json({ ok: true, admissionStatus: actor?.email === meeting.ownerEmail ? "admitted" : "pending" });
     }
 
     const participantId = safeId(payload.participantId);
@@ -133,6 +141,19 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       : null;
     if (!participant || !participantSecret || !(await secretMatches(participantSecret, participant.sessionSecretHash))) return Response.json({ error: "Join the room before contributing" }, { status: 403 });
     if (meeting.status === "ended") return Response.json({ error: "This meeting has ended" }, { status: 410 });
+
+    if (action === "admit_participant") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can admit participants" }, { status: 403 });
+      const targetId = safeId(payload.targetParticipantId);
+      if (!targetId) return Response.json({ error: "A valid participant is required" }, { status: 400 });
+      await db.update(participants).set({ admissionStatus: "admitted", lastSeenAt: now }).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id)));
+      return Response.json({ ok: true });
+    }
+
+    if (participant.admissionStatus !== "admitted" && action !== "heartbeat" && action !== "leave") {
+      return Response.json({ error: "Waiting for the host to admit you" }, { status: 423 });
+    }
 
     if (action === "heartbeat") {
       const displayName = clean(payload.displayName, 60) || participant.displayName;
@@ -154,7 +175,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
 
     if (action === "signal") {
       const toParticipantId = safeId(payload.toParticipantId);
-      const signalType = typeof payload.signalType === "string" && ["offer", "answer", "candidate"].includes(payload.signalType) ? payload.signalType : "";
+      const signalType = typeof payload.signalType === "string" && ["offer", "answer", "candidate", "screen_share_started", "screen_share_stopped"].includes(payload.signalType) ? payload.signalType : "";
       const signalPayload = typeof payload.payload === "string" ? payload.payload.slice(0, 80_000) : "";
       if (!toParticipantId || !signalType || !signalPayload) return Response.json({ error: "Invalid meeting signal" }, { status: 400 });
       await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId, signalType, payload: signalPayload, createdAt: now });
@@ -185,8 +206,10 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     }
 
     if (action === "transcript") {
-      const content = clean(payload.content, 2_000);
-      if (!content) return Response.json({ error: "Transcript text is required" }, { status: 400 });
+      const rawContent = clean(payload.content, 2_000);
+      if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
+      let content = rawContent;
+      try { content = clean(await translateTranscriptToEnglish(rawContent), 2_000) || rawContent; } catch { /* preserve the recognized text if AI cleanup is temporarily unavailable */ }
       const [segment] = await db.insert(transcriptSegments).values({
         id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id, speakerName: participant.displayName, content,
       }).returning();
