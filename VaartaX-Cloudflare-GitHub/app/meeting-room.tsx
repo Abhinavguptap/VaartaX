@@ -22,14 +22,15 @@ type Participant = {
   micOn: boolean;
   cameraOn: boolean;
   isHost: boolean;
+  admissionStatus?: "pending" | "admitted";
 };
 type Segment = { id: string; participantId: string; speakerName: string; content: string; createdAt: string };
 type RoomTask = { id: string; title: string; assignee: string; assigneeEmail: string | null; deadline: string | null; status: string; emailStatus: string; createdByName: string; createdAt: string };
 type RoomDecision = { id: string; title: string; decisionOwner: string; createdByName: string; createdAt: string };
-type Signal = { id: string; fromParticipantId: string; toParticipantId: string; signalType: "offer" | "answer" | "candidate" | "host_mute" | "host_camera_off" | "host_unmute_request"; payload: string; createdAt: string };
+type Signal = { id: string; fromParticipantId: string; toParticipantId: string; signalType: "offer" | "answer" | "candidate" | "host_mute" | "host_camera_off" | "host_unmute_request" | "screen_share_started" | "screen_share_stopped"; payload: string; createdAt: string };
 type LiveMessage = { id: string; participantId: string; senderName: string; content: string; createdAt: string };
 type WhiteboardStroke = { id: string; color: string; width: number; points: Array<{ x: number; y: number }> };
-type RoomData = { meeting: Meeting; participants: Participant[]; transcript: Segment[]; tasks: RoomTask[]; decisions: RoomDecision[]; signals: Signal[]; liveChat: LiveMessage[]; whiteboard: { active: boolean; strokes: WhiteboardStroke[]; updatedByName: string | null }; canUseAi: boolean; canHost: boolean; viewer: { displayName: string; email: string } | null; serverTime: string };
+type RoomData = { meeting: Meeting; participants: Participant[]; waitingParticipants: Participant[]; admissionStatus: "pending" | "admitted" | null; transcript: Segment[]; tasks: RoomTask[]; decisions: RoomDecision[]; signals: Signal[]; liveChat: LiveMessage[]; whiteboard: { active: boolean; strokes: WhiteboardStroke[]; updatedByName: string | null }; canUseAi: boolean; canHost: boolean; viewer: { displayName: string; email: string } | null; serverTime: string };
 type Tab = "transcript" | "tasks" | "decisions" | "chat" | "ai";
 type SpeechResultEvent = { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> };
 type SpeechRecognitionLike = {
@@ -55,6 +56,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [interim, setInterim] = useState("");
   const [manualTranscript, setManualTranscript] = useState("");
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
+  const [pinnedTile, setPinnedTile] = useState<string | null>(null);
+  const [waitingForAdmission, setWaitingForAdmission] = useState(false);
   const [notice, setNotice] = useState("");
   const [currentParticipantId, setCurrentParticipantId] = useState("");
   const [aiAutomation, setAiAutomation] = useState<"idle" | "analyzing" | "active" | "needs-key">("idle");
@@ -77,6 +81,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const participantId = useRef("");
   const participantSecret = useRef("");
   const localVideo = useRef<HTMLVideoElement | null>(null);
+  const localScreenVideo = useRef<HTMLVideoElement | null>(null);
   const localStream = useRef<MediaStream | null>(null);
   const peers = useRef(new Map<string, RTCPeerConnection>());
   const offerSent = useRef(new Set<string>());
@@ -92,6 +97,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const recorder = useRef<MediaRecorder | null>(null);
   const recordingChunks = useRef<Blob[]>([]);
   const screenTrack = useRef<MediaStreamTrack | null>(null);
+  const screenStream = useRef<MediaStream | null>(null);
+  const screenSenders = useRef(new Map<string, RTCRtpSender>());
+  const remoteScreenIds = useRef(new Map<string, string>());
   const meetingAudioContext = useRef<AudioContext | null>(null);
   const connectingSoundTimer = useRef<number | null>(null);
   const endedSoundPlayed = useRef(false);
@@ -413,11 +421,20 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     peer.onicecandidate = (event) => { if (event.candidate) sendSignal(peerId, "candidate", event.candidate.toJSON()); };
     peer.ontrack = (event) => {
       const stream = event.streams[0] ?? new MediaStream([event.track]);
-      setRemoteStreams((current) => ({ ...current, [peerId]: stream }));
+      const expectedScreenId = remoteScreenIds.current.get(peerId);
+      if (event.track.kind === "video" && expectedScreenId && stream.id === expectedScreenId) {
+        setRemoteScreenStreams((current) => ({ ...current, [peerId]: stream }));
+      } else {
+        setRemoteStreams((current) => ({ ...current, [peerId]: stream }));
+      }
+      event.track.onended = () => {
+        if (expectedScreenId && stream.id === expectedScreenId) setRemoteScreenStreams((current) => { const next = { ...current }; delete next[peerId]; return next; });
+      };
     };
     peer.onconnectionstatechange = () => {
       if (["failed", "closed", "disconnected"].includes(peer.connectionState)) {
         setRemoteStreams((current) => { const next = { ...current }; delete next[peerId]; return next; });
+        setRemoteScreenStreams((current) => { const next = { ...current }; delete next[peerId]; return next; });
       }
     };
     peers.current.set(peerId, peer);
@@ -449,6 +466,16 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       setMediaRequest("mic"); setNotice("The host asked you to unmute. You remain in control of your microphone.");
       return;
     }
+    if (signal.signalType === "screen_share_started") {
+      const data = JSON.parse(signal.payload) as { streamId?: string };
+      if (data.streamId) remoteScreenIds.current.set(signal.fromParticipantId, data.streamId);
+      return;
+    }
+    if (signal.signalType === "screen_share_stopped") {
+      remoteScreenIds.current.delete(signal.fromParticipantId);
+      setRemoteScreenStreams((current) => { const next = { ...current }; delete next[signal.fromParticipantId]; return next; });
+      return;
+    }
     const peer = ensurePeer(signal.fromParticipantId);
     const payload = JSON.parse(signal.payload) as RTCSessionDescriptionInit | RTCIceCandidateInit;
     if (signal.signalType === "offer") {
@@ -469,8 +496,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     }
   };
 
-  const offerTo = async (peerId: string) => {
-    if (offerSent.current.has(peerId)) return;
+  const offerTo = async (peerId: string, force = false) => {
+    if (!force && offerSent.current.has(peerId)) return;
     offerSent.current.add(peerId);
     const peer = ensurePeer(peerId);
     const offer = await peer.createOffer();
@@ -541,6 +568,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         const response = await fetch(url, { cache: "no-store" });
         const body = await response.json() as RoomData;
         if (!response.ok || cancelled) return;
+        if (body.admissionStatus === "pending") { setRoom(body); setWaitingForAdmission(true); return; }
+        if (waitingForAdmission && body.admissionStatus === "admitted") { setWaitingForAdmission(false); setNotice("The host admitted you to the meeting."); window.setTimeout(() => startListening(), 250); }
         if (body.meeting.status === "ended") {
           recognition.current?.stop(); localStream.current?.getTracks().forEach((track) => track.stop());
           stopLiveTranslation();
@@ -604,9 +633,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       participantSecret.current = newParticipantSecret();
       setCurrentParticipantId(id);
       await startMedia();
-      await post({ action: "join", participantId: id, displayName: name, translationConsent, micOn: localStream.current?.getAudioTracks().some((track) => track.enabled) ?? false, cameraOn: localStream.current?.getVideoTracks().some((track) => track.enabled) ?? false });
+      const joinResult = await post<{ admissionStatus: "pending" | "admitted" }>({ action: "join", participantId: id, displayName: name, translationConsent, micOn: localStream.current?.getAudioTracks().some((track) => track.enabled) ?? false, cameraOn: localStream.current?.getVideoTracks().some((track) => track.enabled) ?? false });
+      setWaitingForAdmission(joinResult.admissionStatus === "pending");
       elapsedStart.current = Date.now();
       stopConnectingSound(); setJoined(true);
+      if (joinResult.admissionStatus === "admitted") window.setTimeout(() => startListening(), 250);
     } catch (cause) { stopConnectingSound(); setError(cause instanceof Error ? cause.message : "Could not join meeting"); }
     finally { setJoining(false); }
   };
@@ -642,14 +673,18 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     } catch { setNotice("Microphone permission was not granted. You remain muted."); }
   };
   const stopScreenShare = async () => {
-    const cameraTrack = localStream.current?.getVideoTracks()[0] ?? null;
-    for (const peer of peers.current.values()) {
-      const sender = peer.getSenders().find((candidate) => candidate.track?.kind === "video");
-      if (sender) await sender.replaceTrack(cameraTrack);
+    for (const [peerId, peer] of peers.current) {
+      const sender = screenSenders.current.get(peerId);
+      if (sender) { try { peer.removeTrack(sender); } catch { /* already removed */ } }
+      screenSenders.current.delete(peerId);
+      sendSignal(peerId, "screen_share_stopped", {});
+      void offerTo(peerId, true);
     }
-    screenTrack.current?.stop(); screenTrack.current = null; setScreenSharing(false);
-    if (localVideo.current) localVideo.current.srcObject = localStream.current;
-    setNotice("Screen sharing stopped.");
+    screenTrack.current?.stop();
+    screenTrack.current = null;
+    screenStream.current = null;
+    setScreenSharing(false);
+    setNotice("Screen sharing stopped. Your camera remains visible.");
   };
   const toggleScreenShare = async () => {
     if (screenSharing) { await stopScreenShare(); return; }
@@ -657,14 +692,20 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const track = display.getVideoTracks()[0];
       if (!track) return;
+      track.contentHint = "detail";
       screenTrack.current = track;
-      for (const peer of peers.current.values()) {
-        const sender = peer.getSenders().find((candidate) => candidate.track?.kind === "video");
-        if (sender) await sender.replaceTrack(track);
+      screenStream.current = display;
+      if (localScreenVideo.current) localScreenVideo.current.srcObject = display;
+      for (const [peerId, peer] of peers.current) {
+        const sender = peer.addTrack(track, display);
+        screenSenders.current.set(peerId, sender);
+        sendSignal(peerId, "screen_share_started", { streamId: display.id });
+        await offerTo(peerId, true);
       }
-      if (localVideo.current) localVideo.current.srcObject = display;
       track.onended = () => { if (screenTrack.current === track) void stopScreenShare(); };
-      setScreenSharing(true); setNotice("Your screen is now visible to everyone in the meeting.");
+      setScreenSharing(true);
+      setPinnedTile("local-screen");
+      setNotice("Your screen is shared while your camera stays visible.");
     } catch { setNotice("Screen sharing was cancelled or unavailable."); }
   };
   const elapsed = () => { const seconds = Math.floor((Date.now() - elapsedStart.current) / 1000); return `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`; };
@@ -684,7 +725,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       }
       setInterim(draft.trim());
     };
-    service.onend = () => { setListening(false); setInterim(""); };
+    service.onend = () => { setListening(false); setInterim(""); if (joined && !waitingForAdmission) window.setTimeout(() => { try { service.start(); setListening(true); } catch { /* browser is restarting */ } }, 350); };
     service.onerror = () => { setListening(false); setNotice("The transcript microphone stopped. You can restart it or type a transcript line."); };
     recognition.current = service; service.start(); setListening(true); setNotice("Live transcript is listening on this device.");
   };
@@ -795,6 +836,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   if (!joined) return <main className="join-shell"><div className="join-glow" /><VaartaXBrand priority /><section className="join-card"><span className={`status ${room.meeting.status}`}><i /> {room.meeting.status}</span><div className="join-icon"><Video size={27} /></div><h1>{room.meeting.title}</h1><p><CalendarDays size={15} /> {room.meeting.scheduledAt ? formatDateTime(room.meeting.scheduledAt) : "Instant meeting"}</p><code>{room.meeting.roomCode}</code><form onSubmit={join}><label>Your display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={60} placeholder="Enter your real name" autoFocus /></label><label className="translation-consent"><input type="checkbox" checked={translationConsent} onChange={(event) => setTranslationConsent(event.target.checked)} /><span><strong>Allow AI voice translation</strong><small>Other participants may hear your speech translated by Gemini. Voice preservation is a preview and can vary.</small></span></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={joining}>{joining ? <LoaderCircle className="spin" size={17} /> : <Video size={17} />} {joining ? "Connecting securely…" : "Join secure meeting"}</button></form><small><ShieldCheck size={14} /> Your name appears only after you join. Voice translation uses only speakers who opt in.</small></section></main>;
 
+  if (joined && waitingForAdmission) return <main className="join-shell"><div className="join-glow" /><VaartaXBrand priority /><section className="join-card waiting-admission"><LoaderCircle className="spin" size={28} /><h1>Waiting for host approval</h1><p>{displayName}, the host must admit you before your camera, microphone, screen, chat, or transcript connects.</p><button className="btn btn-danger-outline full" onClick={() => void leave()}><PhoneOff size={16} /> Leave waiting room</button></section></main>;
+
   const others = room.participants.filter((person) => person.id !== currentParticipantId);
   const translationSpeakerCount = others.filter((person) => person.translationConsent && remoteStreams[person.id]?.getAudioTracks().length).length;
   return <main className="meeting-shell">
@@ -806,7 +849,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 >
   <Users size={16} /> {room.participants.length}
 </button></div></header>
-    {room.canHost && hostControlsOpen ? <HostMediaControls participants={room.participants} currentParticipantId={currentParticipantId} micOn={micOn} cameraOn={cameraOn} onToggleMyMic={toggleMic} onToggleMyCamera={toggleCamera} onControl={hostMediaControl} onClose={() => setHostControlsOpen(false)} /> : null}
+    {room.canHost && hostControlsOpen ? <HostMediaControls participants={room.participants} waitingParticipants={room.waitingParticipants ?? []} onAdmit={async (id) => { await post({ action: "admit_participant", participantId: participantId.current, targetParticipantId: id }); setNotice("Participant admitted."); }} currentParticipantId={currentParticipantId} micOn={micOn} cameraOn={cameraOn} onToggleMyMic={toggleMic} onToggleMyCamera={toggleCamera} onControl={hostMediaControl} onClose={() => setHostControlsOpen(false)} /> : null}
     {participantsOpen ? (
   <ParticipantDrawer
     participants={room.participants}
@@ -818,15 +861,21 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     {mediaRequest === "mic" ? <div className="media-request"><Mic size={19} /><div><strong>The host asked you to unmute</strong><small>Your microphone stays off until you approve.</small></div><button className="btn btn-primary compact" onClick={() => void acceptUnmuteRequest()}>Unmute</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline unmute request"><X size={17} /></button></div> : null}
     <div className="meeting-body">
       <section className="video-stage">
-        <div className={`video-grid ${others.length ? "has-remotes" : ""}`}>
-          <div className={`video-tile local ${screenSharing ? "screen-share" : ""}`}><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · {screenSharing ? "Sharing screen" : "You"}</span>{!cameraOn && !screenSharing ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
-          {others.map((person) => remoteStreams[person.id] ? <RemoteVideo key={person.id} stream={remoteStreams[person.id]} name={person.displayName} muted={translationEnabled && person.translationConsent} translating={translationEnabled && person.translationConsent} /> : <ParticipantVideoPlaceholder key={person.id} name={person.displayName} />)}
-          {!others.length ? <div className="waiting-tile"><Users size={28} /><strong>Waiting for others</strong><p>Copy the secure invite link to bring participants into this room.</p><button className="btn btn-glass" onClick={copyLink}><Copy size={15} /> Copy invite link</button></div> : null}
+        <div className={`meeting-media-layout ${(screenSharing || Object.keys(remoteScreenStreams).length) ? "has-share" : ""}`}>
+          {(screenSharing || Object.keys(remoteScreenStreams).length) ? <div className="shared-stage">
+            {screenSharing ? <div className={`video-tile shared-content ${pinnedTile === "local-screen" ? "pinned" : ""}`}><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className="pin-tile" onClick={() => setPinnedTile(pinnedTile === "local-screen" ? null : "local-screen")}>Pin</button></div> : null}
+            {Object.entries(remoteScreenStreams).map(([id, stream]) => <RemoteVideo key={`screen-${id}`} stream={stream} name={`${room.participants.find((p) => p.id === id)?.displayName ?? "Participant"}'s screen`} isScreen pinned={pinnedTile === `screen-${id}`} onPin={() => setPinnedTile(pinnedTile === `screen-${id}` ? null : `screen-${id}`)} />)}
+          </div> : null}
+          <div className={(screenSharing || Object.keys(remoteScreenStreams).length) ? "participant-strip" : `video-grid ${others.length ? "has-remotes" : ""}`}>
+            <div className={`video-tile local ${pinnedTile === "local-camera" ? "pinned" : ""}`}><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile" onClick={() => setPinnedTile(pinnedTile === "local-camera" ? null : "local-camera")}>Pin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
+            {others.map((person) => remoteStreams[person.id] ? <RemoteVideo key={person.id} stream={remoteStreams[person.id]} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled && person.translationConsent} translating={translationEnabled && person.translationConsent} pinned={pinnedTile === person.id} onPin={() => setPinnedTile(pinnedTile === person.id ? null : person.id)} /> : <ParticipantVideoPlaceholder key={person.id} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} />)}
+            {!others.length && !screenSharing ? <div className="waiting-tile"><Users size={28} /><strong>Waiting for others</strong><p>Copy the secure invite link to bring participants into this room.</p><button className="btn btn-glass" onClick={copyLink}><Copy size={15} /> Copy invite link</button></div> : null}
+          </div>
         </div>
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
-        <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={listening ? "transcribing" : ""} onClick={listening ? stopListening : startListening} aria-label="Toggle live transcript"><Radio size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? () => void handleHostHangup() : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
+        <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? () => void handleHostHangup() : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
       </section>
       <aside className="live-panel">
         <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
@@ -931,9 +980,9 @@ function ParticipantDrawer({
     </section>
   );
 }
-function HostMediaControls({ participants, currentParticipantId, micOn, cameraOn, onToggleMyMic, onToggleMyCamera, onControl, onClose }: { participants: Participant[]; currentParticipantId: string; micOn: boolean; cameraOn: boolean; onToggleMyMic: () => Promise<void>; onToggleMyCamera: () => Promise<void>; onControl: (target: string, command: "mute" | "camera_off" | "request_unmute") => Promise<void>; onClose: () => void }) {
+function HostMediaControls({ participants, waitingParticipants, onAdmit, currentParticipantId, micOn, cameraOn, onToggleMyMic, onToggleMyCamera, onControl, onClose }: { participants: Participant[]; waitingParticipants: Participant[]; onAdmit: (id: string) => Promise<void>; currentParticipantId: string; micOn: boolean; cameraOn: boolean; onToggleMyMic: () => Promise<void>; onToggleMyCamera: () => Promise<void>; onControl: (target: string, command: "mute" | "camera_off" | "request_unmute") => Promise<void>; onClose: () => void }) {
   const others = participants.filter((person) => person.id !== currentParticipantId);
-  return <section className="host-controls-popover"><header><div><UserCog size={19} /><span><strong>Host media controls</strong><small>Manage active participants</small></span></div><button className="vx-icon" onClick={onClose} aria-label="Close host controls"><X size={17} /></button></header><div className="host-own-controls"><span><strong>My microphone and camera</strong><small>Control your own devices separately</small></span><button className={`media-chip ${micOn ? "on" : "off"}`} onClick={() => void onToggleMyMic()}>{micOn ? <Mic size={14} /> : <MicOff size={14} />}{micOn ? "Mute me" : "Unmute me"}</button><button className={`media-chip ${cameraOn ? "on" : "off"}`} onClick={() => void onToggleMyCamera()}>{cameraOn ? <Camera size={14} /> : <CameraOff size={14} />}{cameraOn ? "Camera off" : "Camera on"}</button></div>{others.length ? <><div className="host-all-controls"><button onClick={() => void onControl("all", "mute")}><MicOff size={15} /> Mute everyone</button><button onClick={() => void onControl("all", "request_unmute")}><Mic size={15} /> Ask everyone to unmute</button><button onClick={() => void onControl("all", "camera_off")}><CameraOff size={15} /> Switch off all cameras</button></div><div className="host-participant-list">{others.map((person) => <article key={person.id}><span className="profile-initials">{initials(person.displayName)}</span><div><strong>{person.displayName}</strong><small>{person.micOn ? "Mic on" : "Muted"} · {person.cameraOn ? "Camera on" : "Camera off"}</small></div><button className="media-icon" onClick={() => void onControl(person.id, person.micOn ? "mute" : "request_unmute")} aria-label={person.micOn ? `Mute ${person.displayName}` : `Ask ${person.displayName} to unmute`}>{person.micOn ? <Mic size={15} /> : <MicOff size={15} />}</button><button className="media-icon" disabled={!person.cameraOn} onClick={() => void onControl(person.id, "camera_off")} aria-label={`Switch off ${person.displayName}'s camera`}>{person.cameraOn ? <Camera size={15} /> : <CameraOff size={15} />}</button></article>)}</div></> : <div className="host-controls-empty"><Users size={22} /><p>Participant controls will appear when someone joins.</p></div>}<footer>For privacy, VaartaX can mute or switch off cameras immediately. Turning a participant&apos;s microphone back on requires their approval.</footer></section>;
+  return <section className="host-controls-popover"><header><div><UserCog size={19} /><span><strong>Host media controls</strong><small>Manage active participants</small></span></div><button className="vx-icon" onClick={onClose} aria-label="Close host controls"><X size={17} /></button></header>{waitingParticipants.length ? <div className="waiting-participant-list"><strong>Waiting for admission</strong>{waitingParticipants.map((person) => <article key={person.id}><span className="profile-initials">{initials(person.displayName)}</span><div><strong>{person.displayName}</strong><small>Waiting room</small></div><button className="btn btn-primary compact" onClick={() => void onAdmit(person.id)}>Admit</button></article>)}</div> : null}<div className="host-own-controls"><span><strong>My microphone and camera</strong><small>Control your own devices separately</small></span><button className={`media-chip ${micOn ? "on" : "off"}`} onClick={() => void onToggleMyMic()}>{micOn ? <Mic size={14} /> : <MicOff size={14} />}{micOn ? "Mute me" : "Unmute me"}</button><button className={`media-chip ${cameraOn ? "on" : "off"}`} onClick={() => void onToggleMyCamera()}>{cameraOn ? <Camera size={14} /> : <CameraOff size={14} />}{cameraOn ? "Camera off" : "Camera on"}</button></div>{others.length ? <><div className="host-all-controls"><button onClick={() => void onControl("all", "mute")}><MicOff size={15} /> Mute everyone</button><button onClick={() => void onControl("all", "request_unmute")}><Mic size={15} /> Ask everyone to unmute</button><button onClick={() => void onControl("all", "camera_off")}><CameraOff size={15} /> Switch off all cameras</button></div><div className="host-participant-list">{others.map((person) => <article key={person.id}><span className="profile-initials">{initials(person.displayName)}</span><div><strong>{person.displayName}</strong><small>{person.micOn ? "Mic on" : "Muted"} · {person.cameraOn ? "Camera on" : "Camera off"}</small></div><button className="media-icon" onClick={() => void onControl(person.id, person.micOn ? "mute" : "request_unmute")} aria-label={person.micOn ? `Mute ${person.displayName}` : `Ask ${person.displayName} to unmute`}>{person.micOn ? <Mic size={15} /> : <MicOff size={15} />}</button><button className="media-icon" disabled={!person.cameraOn} onClick={() => void onControl(person.id, "camera_off")} aria-label={`Switch off ${person.displayName}'s camera`}>{person.cameraOn ? <Camera size={15} /> : <CameraOff size={15} />}</button></article>)}</div></> : <div className="host-controls-empty"><Users size={22} /><p>Participant controls will appear when someone joins.</p></div>}<footer>For privacy, VaartaX can mute or switch off cameras immediately. Turning a participant&apos;s microphone back on requires their approval.</footer></section>;
 }
 
 function SharedWhiteboard({ strokes, updatedBy, onStroke, onClear, onClose }: { strokes: WhiteboardStroke[]; updatedBy: string | null; onStroke: (stroke: WhiteboardStroke) => Promise<void>; onClear: () => Promise<void>; onClose: () => Promise<void> }) {
