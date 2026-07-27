@@ -76,7 +76,7 @@ export async function translateTranscriptToEnglish(
     console.error("Transcript translation failed:", error);
 
     // Do not lose the transcript when Gemini temporarily fails.
-    return cleanedContent;
+    throw new Error("Transcript translation failed.");
   }
 }
 
