@@ -725,10 +725,30 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       }
       setInterim(draft.trim());
     };
-    service.onend = () => { setListening(false); setInterim(""); if (joined && !waitingForAdmission) window.setTimeout(() => { try { service.start(); setListening(true); } catch { /* browser is restarting */ } }, 350); };
-    service.onerror = () => { setListening(false); setNotice("The transcript microphone stopped. You can restart it or type a transcript line."); };
+    service.onend = () => {
+  recognition.current = null;
+  setListening(false);
+  setInterim("");if (joined && !waitingForAdmission) window.setTimeout(() => { try { service.start(); setListening(true); } catch { /* browser is restarting */ } }, 350); };
+    service.onerror = () => {
+  recognition.current = null;
+  setListening(false);
+  setInterim("");
+  setNotice("Live transcription temporarily stopped and will restart automatically.");
+};
     recognition.current = service; service.start(); setListening(true); setNotice("Live transcript is listening on this device.");
   };
+  useEffect(() => {
+  if (!joined) return;
+  if (!micOn) return;
+  if (listening) return;
+  if (recognition.current) return;
+
+  const timer = window.setTimeout(() => {
+    startListening();
+  }, 500);
+
+  return () => window.clearTimeout(timer);
+}, [joined, micOn, listening]);
   const stopListening = () => { recognition.current?.stop(); setListening(false); setInterim(""); };
 
   const addManualTranscript = async (event: FormEvent) => {
@@ -879,7 +899,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       </section>
       <aside className="live-panel">
         <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
-        {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} onStart={startListening} manual={manualTranscript} setManual={setManualTranscript} onManual={addManualTranscript} /> : null}
+        {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} manual={manualTranscript} setManual={setManualTranscript} onManual={addManualTranscript} /> : null}
         {tab === "tasks" ? <TaskPanel tasks={room.tasks} onCreate={async (payload) => { const result = await post<{ task: RoomTask }>({ action: "task", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, tasks: [...current.tasks, result.task] } : current); setNotice(result.task.emailStatus === "sent" ? "Task saved and emailed" : result.task.assigneeEmail ? "Task saved; email provider needs configuration" : "Task saved"); }} /> : null}
         {tab === "decisions" ? <DecisionPanel decisions={room.decisions} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); }} /> : null}
         {tab === "chat" ? <LiveChatPanel messages={room.liveChat} currentParticipantId={currentParticipantId} value={chatMessage} setValue={setChatMessage} onSend={sendChat} /> : null}
@@ -889,9 +909,17 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   </main>;
 }
 
-function TranscriptPanel({ transcript, interim, listening, automation, onStart, manual, setManual, onManual }: { transcript: Segment[]; interim: string; listening: boolean; automation: "idle" | "analyzing" | "active" | "needs-key"; onStart: () => void; manual: string; setManual: (value: string) => void; onManual: (event: FormEvent) => void }) {
+function TranscriptPanel({ transcript, interim, listening, automation,manual, setManual, onManual }: { transcript: Segment[]; interim: string; listening: boolean; automation: "idle" | "analyzing" | "active" | "needs-key"; manual: string; setManual: (value: string) => void; onManual: (event: FormEvent) => void }) {
   const automationLabel = automation === "analyzing" ? "AI analyzing" : automation === "active" ? "AI watching" : automation === "needs-key" ? "AI key needed" : listening ? "Listening" : "Paused";
-  return <section className="panel-content transcript-panel"><header><div><h2>Live transcript</h2><p>{listening ? "Listening and extracting outcomes" : "Participant-contributed record"}</p></div><span className={listening || automation === "active" || automation === "analyzing" ? "listening" : ""}><i /> {automationLabel}</span></header><div className="transcript-feed">{transcript.length ? transcript.map((segment) => <article key={segment.id}><span>{initials(segment.speakerName)}</span><div><p><strong>{segment.speakerName}</strong><time>{formatTime(segment.createdAt)}</time></p><div>{segment.content}</div></div></article>) : <EmptyLive icon={Radio} title="Transcript is empty" text="Start live speech capture. AI will create clear tasks and record confirmed decisions automatically." />}{interim ? <article className="interim"><span>…</span><div><p><strong>Listening</strong></p><div>{interim}</div></div></article> : null}</div><form className="live-composer" onSubmit={onManual}><input value={manual} onChange={(event) => setManual(event.target.value)} placeholder="Type a transcript line…" /><button aria-label="Add transcript line"><Send size={17} /></button></form>{!listening ? <button className="listen-cta" onClick={onStart}><Mic size={16} /> Start live transcript + AI automation</button> : null}</section>;
+  return <section className="panel-content transcript-panel"><header><div><h2>Live transcript</h2><p>{listening ? "Listening and extracting outcomes" : "Participant-contributed record"}</p></div><span className={listening || automation === "active" || automation === "analyzing" ? "listening" : ""}><i /> {automationLabel}</span></header><div className="transcript-feed">{transcript.length ? transcript.map((segment) => <article key={segment.id}><span>{initials(segment.speakerName)}</span><div><p><strong>{segment.speakerName}</strong><time>{formatTime(segment.createdAt)}</time></p><div>{segment.content}</div></div></article>) : <EmptyLive icon={Radio} title="Transcript is empty" text="Start live speech capture. AI will create clear tasks and record confirmed decisions automatically." />}{interim ? (
+  <article className="interim">
+    <span>…</span>
+    <div>
+      <p><strong>Listening</strong></p>
+      <div>Transcribing and converting to English…</div>
+    </div>
+  </article>
+) : null}</div><form className="live-composer" onSubmit={onManual}><input value={manual} onChange={(event) => setManual(event.target.value)} placeholder="Type a transcript line…" /><button aria-label="Add transcript line"><Send size={17} /></button></form></section>;
 }
 
 function TaskPanel({ tasks, onCreate }: { tasks: RoomTask[]; onCreate: (payload: Record<string, string>) => Promise<void> }) {
