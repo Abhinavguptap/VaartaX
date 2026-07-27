@@ -6,7 +6,7 @@ export async function askMeetingAI(input: {
   transcript: Array<{ speakerName: string; content: string }>;
   tasks: Array<{ title: string; assignee: string; deadline: string | null; status: string }>;
   decisions: Array<{ title: string; decisionOwner: string }>;
-}) {
+}){
   const runtime = getRuntimeEnv();
   const apiKey = runtime.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY;
   const model = runtime.GEMINI_MODEL ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
@@ -30,7 +30,55 @@ export async function askMeetingAI(input: {
   if (!outputText) throw new Error("The Gemini response did not contain text");
   return outputText;
 }
+export async function translateTranscriptToEnglish(
+  content: string,
+): Promise<string> {
+  const cleanedContent = content.trim();
 
+  if (!cleanedContent) {
+    return "";
+  }
+
+  const runtime = getRuntimeEnv();
+  const apiKey =
+    runtime.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY;
+
+  const model =
+    runtime.GEMINI_MODEL ??
+    process.env.GEMINI_MODEL ??
+    "gemini-2.5-flash";
+
+  // Keep the original transcript if Gemini is not configured.
+  if (!apiKey) {
+    return cleanedContent;
+  }
+
+  try {
+    const response = await geminiRequest({
+      apiKey,
+      model,
+      systemInstruction: [
+        "You are VaartaX's live transcript normalizer.",
+        "Return only clear and faithful English transcript text.",
+        "If the input is already English, correct only obvious speech-recognition, punctuation, and grammar errors without changing its meaning.",
+        "If the input is another language, translate it into natural English.",
+        "Preserve names, numbers, dates, commitments, decisions, product names, and technical terms.",
+        "Do not summarize the speech.",
+        "Do not add any information that was not spoken.",
+        "Return only the corrected English transcript without headings, notes, quotation marks, or explanations.",
+      ].join(" "),
+      prompt: cleanedContent,
+      maxOutputTokens: 500,
+    });
+
+    return getGeminiText(response) || cleanedContent;
+  } catch (error) {
+    console.error("Transcript translation failed:", error);
+
+    // Do not lose the transcript when Gemini temporarily fails.
+    return cleanedContent;
+  }
+}
 
 export async function translateTranscriptToEnglish(content: string): Promise<string> {
   const runtime = getRuntimeEnv();
