@@ -209,7 +209,12 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       const rawContent = clean(payload.content, 2_000);
       if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
       let content = rawContent;
-      try { content = clean(await translateTranscriptToEnglish(rawContent), 2_000) || rawContent; } catch { /* preserve the recognized text if AI cleanup is temporarily unavailable */ }
+      try { content = clean(await translateTranscriptToEnglish(rawContent), 2_000) || rawContent; } catch {
+  return Response.json(
+    { error: "Transcript translation failed" },
+    { status: 503 }
+  );
+}
       const [segment] = await db.insert(transcriptSegments).values({
         id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id, speakerName: participant.displayName, content,
       }).returning();
