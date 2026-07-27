@@ -80,27 +80,7 @@ export async function translateTranscriptToEnglish(
   }
 }
 
-export async function translateTranscriptToEnglish(content: string): Promise<string> {
-  const runtime = getRuntimeEnv();
-  const apiKey = runtime.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY;
-  const model = runtime.GEMINI_MODEL ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
-  if (!apiKey) return content.trim();
 
-  const response = await geminiRequest({
-    apiKey,
-    model,
-    systemInstruction: [
-      "You are VaartaX's live transcript normalizer.",
-      "Return only clear, faithful English transcript text.",
-      "If the input is already English, correct obvious speech-recognition punctuation and grammar without changing meaning.",
-      "If the input is another language, translate it to English while preserving names, numbers, commitments, decisions, and technical terms.",
-      "Never add details that were not spoken.",
-    ].join(" "),
-    prompt: content,
-    maxOutputTokens: 500,
-  });
-  return getGeminiText(response) || content.trim();
-}
 export type ExtractedMeetingUpdates = {
   tasks: Array<{
     title: string;
