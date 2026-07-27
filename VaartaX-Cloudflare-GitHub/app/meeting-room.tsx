@@ -715,7 +715,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!Recognition) { setNotice("Live speech recognition is not supported in this browser. Use the transcript text box instead."); return; }
     const service = new Recognition();
-    service.continuous = true; service.interimResults = true; service.lang = "en-US";
+    service.continuous = true; service.interimResults = true; service.lang = navigator.language || "en-IN";
     service.onresult = (event) => {
       let draft = "";
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
