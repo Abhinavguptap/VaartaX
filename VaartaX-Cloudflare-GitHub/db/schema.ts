@@ -88,6 +88,7 @@ export const participants = sqliteTable(
     translationConsent: integer("translation_consent", { mode: "boolean" }).notNull().default(false),
     micOn: integer("mic_on", { mode: "boolean" }).notNull().default(true),
     cameraOn: integer("camera_on", { mode: "boolean" }).notNull().default(true),
+    admissionStatus: text("admission_status").notNull().default("pending"),
     joinedAt: text("joined_at").notNull().default(sql`CURRENT_TIMESTAMP`),
     lastSeenAt: text("last_seen_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   },
