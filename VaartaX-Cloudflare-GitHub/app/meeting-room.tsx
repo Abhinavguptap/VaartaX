@@ -55,9 +55,14 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
   const [manualTranscript, setManualTranscript] = useState("");
-  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
-  const [pinnedTile, setPinnedTile] = useState<string | null>(null);
+  const [pinnedParticipantId, setPinnedParticipantId] =
+  useState<string | null>(null);
+  const [screenStream, setScreenStream] =
+  useState<MediaStream | null>(null);
+  const [remoteScreenStreams, setRemoteScreenStreams] =
+  useState<Record<string, MediaStream>>({});
+  const screenStreamRef = useRef<MediaStream | null>(null);
   const [waitingForAdmission, setWaitingForAdmission] = useState(false);
   const [notice, setNotice] = useState("");
   const [currentParticipantId, setCurrentParticipantId] = useState("");
