@@ -56,13 +56,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [interim, setInterim] = useState("");
   const [manualTranscript, setManualTranscript] = useState("");
   const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
-  const [pinnedParticipantId, setPinnedParticipantId] =
-  useState<string | null>(null);
-  const [screenStream, setScreenStream] =
-  useState<MediaStream | null>(null);
-  const [remoteScreenStreams, setRemoteScreenStreams] =
-  useState<Record<string, MediaStream>>({});
-  const screenStreamRef = useRef<MediaStream | null>(null);
+  const [pinnedTile, setPinnedTile] = useState<string | null>(null);
   const [waitingForAdmission, setWaitingForAdmission] = useState(false);
   const [notice, setNotice] = useState("");
   const [currentParticipantId, setCurrentParticipantId] = useState("");
@@ -380,7 +374,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       if (autoTimer.current) window.clearTimeout(autoTimer.current);
       recognition.current?.stop();
       recorder.current?.stop();
-      screenTrack.current?.stop();
+      screenStream.current?.getTracks().forEach((track) => track.stop());
+      screenTrack.current = null;
+      screenStream.current = null;
       if (connectingSoundTimer.current) window.clearInterval(connectingSoundTimer.current);
       translationGeneration.current += 1;
       translationSession.current?.close();
@@ -419,9 +415,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     if (existing) return existing;
     const peer = new RTCPeerConnection(rtcConfig);
     localStream.current?.getTracks().forEach((track) => peer.addTrack(track, localStream.current!));
-    if (screenTrack.current) {
-      const videoSender = peer.getSenders().find((sender) => sender.track?.kind === "video");
-      if (videoSender) void videoSender.replaceTrack(screenTrack.current);
+    if (screenTrack.current && screenStream.current) {
+      const sender = peer.addTrack(screenTrack.current, screenStream.current);
+      screenSenders.current.set(peerId, sender);
+      sendSignal(peerId, "screen_share_started", { streamId: screenStream.current.id });
     }
     peer.onicecandidate = (event) => { if (event.candidate) sendSignal(peerId, "candidate", event.candidate.toJSON()); };
     peer.ontrack = (event) => {
@@ -576,7 +573,13 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         if (body.admissionStatus === "pending") { setRoom(body); setWaitingForAdmission(true); return; }
         if (waitingForAdmission && body.admissionStatus === "admitted") { setWaitingForAdmission(false); setNotice("The host admitted you to the meeting."); window.setTimeout(() => startListening(), 250); }
         if (body.meeting.status === "ended") {
-          recognition.current?.stop(); localStream.current?.getTracks().forEach((track) => track.stop());
+          await stopScreenShare(false);
+          recognition.current?.stop();
+          localStream.current?.getTracks().forEach((track) => track.stop());
+          peers.current.forEach((peer) => peer.close());
+          peers.current.clear();
+          setRemoteScreenStreams({});
+          setPinnedTile(null);
           stopLiveTranslation();
           void playMeetingEndedSound();
           setJoined(false); setNotice("The host ended this meeting.");
@@ -677,41 +680,75 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       void post({ action: "media_state", participantId: participantId.current, micOn: true, cameraOn });
     } catch { setNotice("Microphone permission was not granted. You remain muted."); }
   };
-  const stopScreenShare = async () => {
-    for (const [peerId, peer] of peers.current) {
-      const sender = screenSenders.current.get(peerId);
-      if (sender) { try { peer.removeTrack(sender); } catch { /* already removed */ } }
-      screenSenders.current.delete(peerId);
-      sendSignal(peerId, "screen_share_stopped", {});
-      void offerTo(peerId, true);
-    }
-    screenTrack.current?.stop();
+  const stopScreenShare = async (showNotice = true) => {
+    const activeStream = screenStream.current;
+
+    // Clear refs first so stopping a track cannot recursively run this function.
     screenTrack.current = null;
     screenStream.current = null;
     setScreenSharing(false);
-    setNotice("Screen sharing stopped. Your camera remains visible.");
+    setPinnedTile((current) => current === "local-screen" ? null : current);
+
+    activeStream?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+
+    for (const [peerId, peer] of peers.current) {
+      const sender = screenSenders.current.get(peerId);
+      if (sender) {
+        try { peer.removeTrack(sender); } catch { /* sender already removed */ }
+      }
+      screenSenders.current.delete(peerId);
+      sendSignal(peerId, "screen_share_stopped", {});
+      await offerTo(peerId, true).catch(() => undefined);
+    }
+
+    if (showNotice) setNotice("Screen sharing stopped. Your camera remains visible.");
   };
+
   const toggleScreenShare = async () => {
-    if (screenSharing) { await stopScreenShare(); return; }
+    if (screenSharing || screenStream.current) {
+      await stopScreenShare();
+      return;
+    }
+
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const display = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 30 } },
+        audio: false,
+      });
       const track = display.getVideoTracks()[0];
-      if (!track) return;
+      if (!track) {
+        display.getTracks().forEach((item) => item.stop());
+        return;
+      }
+
       track.contentHint = "detail";
       screenTrack.current = track;
       screenStream.current = display;
       if (localScreenVideo.current) localScreenVideo.current.srcObject = display;
+
       for (const [peerId, peer] of peers.current) {
+        const oldSender = screenSenders.current.get(peerId);
+        if (oldSender) {
+          try { peer.removeTrack(oldSender); } catch { /* already removed */ }
+        }
         const sender = peer.addTrack(track, display);
         screenSenders.current.set(peerId, sender);
         sendSignal(peerId, "screen_share_started", { streamId: display.id });
         await offerTo(peerId, true);
       }
-      track.onended = () => { if (screenTrack.current === track) void stopScreenShare(); };
+
+      track.onended = () => {
+        if (screenTrack.current === track) void stopScreenShare();
+      };
       setScreenSharing(true);
       setPinnedTile("local-screen");
-      setNotice("Your screen is shared while your camera stays visible.");
-    } catch { setNotice("Screen sharing was cancelled or unavailable."); }
+      setNotice("Your screen is now visible to everyone in the meeting.");
+    } catch {
+      setNotice("Screen sharing was cancelled or unavailable.");
+    }
   };
   const elapsed = () => { const seconds = Math.floor((Date.now() - elapsedStart.current) / 1000); return `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`; };
 
@@ -790,21 +827,32 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const copyLink = async () => { await navigator.clipboard?.writeText(window.location.href); setNotice("Invite link copied"); };
   const leave = async () => {
+    await stopScreenShare(false);
     if (joined && participantId.current) await post({ action: "leave", participantId: participantId.current }).catch(() => undefined);
     stopLiveTranslation();
-    recorder.current?.stop(); recognition.current?.stop(); screenTrack.current?.stop(); localStream.current?.getTracks().forEach((track) => track.stop());
-    peers.current.forEach((peer) => peer.close()); await playMeetingEndedSound(); window.location.href = "/";
+    recorder.current?.stop();
+    recognition.current?.stop();
+    localStream.current?.getTracks().forEach((track) => track.stop());
+    peers.current.forEach((peer) => peer.close());
+    peers.current.clear();
+    await playMeetingEndedSound();
+    window.location.href = "/";
   };
   const endForEveryone = async () => {
-  await post({ action: "end", participantId: participantId.current });
-  stopLiveTranslation();
-  recorder.current?.stop();
-  recognition.current?.stop();
-  localStream.current?.getTracks().forEach((track) => track.stop());
-  await playMeetingEndedSound();
-  setJoined(false);
-  await fetchRoom();
-  setNotice("You ended this meeting for everyone.");
+    await stopScreenShare(false);
+    await post({ action: "end", participantId: participantId.current });
+    stopLiveTranslation();
+    recorder.current?.stop();
+    recognition.current?.stop();
+    localStream.current?.getTracks().forEach((track) => track.stop());
+    peers.current.forEach((peer) => peer.close());
+    peers.current.clear();
+    setRemoteScreenStreams({});
+    setPinnedTile(null);
+    await playMeetingEndedSound();
+    setJoined(false);
+    await fetchRoom();
+    setNotice("You ended this meeting for everyone.");
   };
   const handleHostHangup = async () => {
   const wantsToEnd = window.confirm(
@@ -864,6 +912,17 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   if (joined && waitingForAdmission) return <main className="join-shell"><div className="join-glow" /><VaartaXBrand priority /><section className="join-card waiting-admission"><LoaderCircle className="spin" size={28} /><h1>Waiting for host approval</h1><p>{displayName}, the host must admit you before your camera, microphone, screen, chat, or transcript connects.</p><button className="btn btn-danger-outline full" onClick={() => void leave()}><PhoneOff size={16} /> Leave waiting room</button></section></main>;
 
   const others = room.participants.filter((person) => person.id !== currentParticipantId);
+  const pinnedRemotePerson = pinnedTile && !pinnedTile.startsWith("screen-")
+    ? others.find((person) => person.id === pinnedTile) ?? null
+    : null;
+  const pinnedRemoteScreenId = pinnedTile?.startsWith("screen-") ? pinnedTile.slice(7) : null;
+  const hasPinnedFocus = Boolean(
+    pinnedTile === "local-camera" ||
+    (pinnedTile === "local-screen" && screenSharing) ||
+    (pinnedRemotePerson && remoteStreams[pinnedRemotePerson.id]) ||
+    (pinnedRemoteScreenId && remoteScreenStreams[pinnedRemoteScreenId])
+  );
+  const hasAnyShare = screenSharing || Object.keys(remoteScreenStreams).length > 0;
   const translationSpeakerCount = others.filter((person) => person.translationConsent && remoteStreams[person.id]?.getAudioTracks().length).length;
   return <main className="meeting-shell">
     <header className="meeting-header"><div><button className="vx-icon" onClick={() => void leave()} aria-label="Leave to dashboard"><ArrowLeft size={19} /></button><div><span><i /> LIVE</span><strong>{room.meeting.title}</strong></div></div><div><code>{room.meeting.roomCode}</code><button className="btn btn-glass compact" onClick={copyLink}><Copy size={15} /> Invite</button>{room.canHost ? <button className={`btn btn-glass compact host-control-trigger ${hostControlsOpen ? "active" : ""}`} onClick={() => setHostControlsOpen((value) => !value)}><SlidersHorizontal size={15} /> Host controls</button> : null}<button
@@ -886,16 +945,31 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     {mediaRequest === "mic" ? <div className="media-request"><Mic size={19} /><div><strong>The host asked you to unmute</strong><small>Your microphone stays off until you approve.</small></div><button className="btn btn-primary compact" onClick={() => void acceptUnmuteRequest()}>Unmute</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline unmute request"><X size={17} /></button></div> : null}
     <div className="meeting-body">
       <section className="video-stage">
-        <div className={`meeting-media-layout ${(screenSharing || Object.keys(remoteScreenStreams).length) ? "has-share" : ""}`}>
-          {(screenSharing || Object.keys(remoteScreenStreams).length) ? <div className="shared-stage">
-            {screenSharing ? <div className={`video-tile shared-content ${pinnedTile === "local-screen" ? "pinned" : ""}`}><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className="pin-tile" onClick={() => setPinnedTile(pinnedTile === "local-screen" ? null : "local-screen")}>Pin</button></div> : null}
-            {Object.entries(remoteScreenStreams).map(([id, stream]) => <RemoteVideo key={`screen-${id}`} stream={stream} name={`${room.participants.find((p) => p.id === id)?.displayName ?? "Participant"}'s screen`} isScreen pinned={pinnedTile === `screen-${id}`} onPin={() => setPinnedTile(pinnedTile === `screen-${id}` ? null : `screen-${id}`)} />)}
-          </div> : null}
-          <div className={(screenSharing || Object.keys(remoteScreenStreams).length) ? "participant-strip" : `video-grid ${others.length ? "has-remotes" : ""}`}>
-            <div className={`video-tile local ${pinnedTile === "local-camera" ? "pinned" : ""}`}><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile" onClick={() => setPinnedTile(pinnedTile === "local-camera" ? null : "local-camera")}>Pin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
-            {others.map((person) => remoteStreams[person.id] ? <RemoteVideo key={person.id} stream={remoteStreams[person.id]} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled && person.translationConsent} translating={translationEnabled && person.translationConsent} pinned={pinnedTile === person.id} onPin={() => setPinnedTile(pinnedTile === person.id ? null : person.id)} /> : <ParticipantVideoPlaceholder key={person.id} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} />)}
-            {!others.length && !screenSharing ? <div className="waiting-tile"><Users size={28} /><strong>Waiting for others</strong><p>Copy the secure invite link to bring participants into this room.</p><button className="btn btn-glass" onClick={copyLink}><Copy size={15} /> Copy invite link</button></div> : null}
-          </div>
+        <div className={`meeting-media-layout ${(hasAnyShare || hasPinnedFocus) ? "focus-mode" : ""}`}>
+          {hasPinnedFocus ? (
+            <div className="focus-stage">
+              {pinnedTile === "local-screen" && screenSharing ? (
+                <div className="video-tile shared-content main-focus"><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className="pin-tile active" onClick={() => setPinnedTile(null)}>Unpin</button></div>
+              ) : pinnedRemoteScreenId && remoteScreenStreams[pinnedRemoteScreenId] ? (
+                <RemoteVideo stream={remoteScreenStreams[pinnedRemoteScreenId]} name={`${room.participants.find((p) => p.id === pinnedRemoteScreenId)?.displayName ?? "Participant"}'s screen`} muted={false} translating={false} isScreen pinned onPin={() => setPinnedTile(null)} />
+              ) : pinnedTile === "local-camera" ? (
+                <div className="video-tile local main-focus"><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile active" onClick={() => setPinnedTile(null)}>Unpin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
+              ) : pinnedRemotePerson && remoteStreams[pinnedRemotePerson.id] ? (
+                <RemoteVideo stream={remoteStreams[pinnedRemotePerson.id]} name={`${pinnedRemotePerson.displayName} · ${pinnedRemotePerson.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled && pinnedRemotePerson.translationConsent} translating={translationEnabled && pinnedRemotePerson.translationConsent} pinned onPin={() => setPinnedTile(null)} />
+              ) : null}
+            </div>
+          ) : hasAnyShare ? (
+            <div className="shared-stage">
+              {screenSharing ? <div className="video-tile shared-content main-focus"><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className="pin-tile" onClick={() => setPinnedTile("local-screen")}>Pin</button></div> : null}
+              {!screenSharing ? Object.entries(remoteScreenStreams).slice(0, 1).map(([id, stream]) => <RemoteVideo key={`screen-${id}`} stream={stream} name={`${room.participants.find((p) => p.id === id)?.displayName ?? "Participant"}'s screen`} muted={false} translating={false} isScreen onPin={() => setPinnedTile(`screen-${id}`)} />) : null}
+            </div>
+          ) : (
+            <div className={`video-grid ${others.length ? "has-remotes" : ""}`}>
+              <div className="video-tile local"><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile" onClick={() => setPinnedTile("local-camera")}>Pin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
+              {others.map((person) => remoteStreams[person.id] ? <RemoteVideo key={person.id} stream={remoteStreams[person.id]} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled && person.translationConsent} translating={translationEnabled && person.translationConsent} onPin={() => setPinnedTile(person.id)} /> : <ParticipantVideoPlaceholder key={person.id} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} />)}
+              {!others.length ? <div className="waiting-tile"><Users size={28} /><strong>Waiting for others</strong><p>Copy the secure invite link to bring participants into this room.</p><button className="btn btn-glass" onClick={copyLink}><Copy size={15} /> Copy invite link</button></div> : null}
+            </div>
+          )}
         </div>
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
@@ -1037,7 +1111,16 @@ function SharedWhiteboard({ strokes, updatedBy, onStroke, onClear, onClose }: { 
   return <section className="shared-whiteboard" aria-label="Shared meeting whiteboard"><header><div><PenLine size={18} /><span><strong>Shared whiteboard</strong><small>{updatedBy ? `${updatedBy} is collaborating` : "Visible to everyone"}</small></span></div><div className="board-tools">{["#8b5cf6", "#ef4444", "#22c55e", "#2563eb", "#111827"].map((option) => <button key={option} className={color === option ? "active" : ""} style={{ background: option }} onClick={() => setColor(option)} aria-label={`Use ${option}`} />)}<button className="board-icon" onClick={() => void onClear()} aria-label="Clear whiteboard"><Trash2 size={16} /></button><button className="board-icon" onClick={() => void onClose()} aria-label="Close whiteboard for everyone"><X size={17} /></button></div></header><svg ref={board} viewBox="0 0 1000 600" preserveAspectRatio="none" onPointerDown={begin} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}>{strokes.map((stroke) => <polyline key={stroke.id} points={polyline(stroke.points)} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />)}{draft.length > 1 ? <polyline points={polyline(draft)} fill="none" stroke={color} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" /> : null}</svg></section>;
 }
 
-function RemoteVideo({ stream, name, muted, translating }: { stream: MediaStream; name: string; muted: boolean; translating: boolean }) { const ref = useRef<HTMLVideoElement | null>(null); useEffect(() => { if (ref.current) ref.current.srcObject = stream; }, [stream]); return <div className="video-tile"><video ref={ref} autoPlay playsInline muted={muted} /><span>{name}{translating ? " · Translating voice" : ""}</span></div>; }
+function RemoteVideo({ stream, name, muted = false, translating = false, pinned = false, onPin, isScreen = false }: { stream: MediaStream; name: string; muted?: boolean; translating?: boolean; pinned?: boolean; onPin?: () => void; isScreen?: boolean }) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (!ref.current) return;
+    ref.current.srcObject = stream;
+    void ref.current.play().catch(() => undefined);
+    return () => { if (ref.current) ref.current.srcObject = null; };
+  }, [stream]);
+  return <div className={`video-tile ${isScreen ? "shared-content" : ""} ${pinned ? "main-focus pinned" : ""}`}><video ref={ref} autoPlay playsInline muted={muted} /><span>{name}{translating ? " · Translating voice" : ""}</span>{onPin ? <button className={`pin-tile ${pinned ? "active" : ""}`} onClick={onPin}>{pinned ? "Unpin" : "Pin"}</button> : null}</div>;
+}
 function ParticipantVideoPlaceholder({ name }: { name: string }) { return <div className="video-tile participant-placeholder"><div className="camera-placeholder"><span>{initials(name)}</span><CameraOff size={20} /></div><span>{name} · Camera off or connecting</span></div>; }
 function EmptyLive({ icon: Icon, title, text }: { icon: typeof Radio; title: string; text: string }) { return <div className="empty-live"><Icon size={23} /><strong>{title}</strong><p>{text}</p></div>; }
 function initials(name: string) { return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "VX"; }
