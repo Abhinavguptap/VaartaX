@@ -99,6 +99,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const screenStream = useRef<MediaStream | null>(null);
   const screenSenders = useRef(new Map<string, RTCRtpSender>());
   const remoteScreenIds = useRef(new Map<string, string>());
+  const remoteMediaTracks = useRef(new Map<string, Map<string, MediaStreamTrack>>());
   const meetingAudioContext = useRef<AudioContext | null>(null);
   const connectingSoundTimer = useRef<number | null>(null);
   const endedSoundPlayed = useRef(false);
@@ -410,6 +411,39 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     void post({ action: "signal", participantId: participantId.current, toParticipantId, signalType, payload: JSON.stringify(value) }).catch(() => undefined);
   };
 
+  const removeRemoteScreen = (peerId: string) => {
+    remoteScreenIds.current.delete(peerId);
+    setRemoteScreenStreams((current) => {
+      if (!current[peerId]) return current;
+      const next = { ...current };
+      delete next[peerId];
+      return next;
+    });
+    setPinnedTile((current) => current === `screen-${peerId}` ? null : current);
+  };
+
+  const refreshRemoteCameraStream = (peerId: string) => {
+    const screenTrackId = remoteScreenIds.current.get(peerId);
+    const tracks = Array.from(remoteMediaTracks.current.get(peerId)?.values() ?? []).filter(
+      (track) => track.readyState !== "ended" && track.id !== screenTrackId,
+    );
+    setRemoteStreams((current) => {
+      if (!tracks.length) {
+        if (!current[peerId]) return current;
+        const next = { ...current };
+        delete next[peerId];
+        return next;
+      }
+      return { ...current, [peerId]: new MediaStream(tracks) };
+    });
+  };
+
+  const showRemoteScreen = (peerId: string, track: MediaStreamTrack) => {
+    if (track.kind !== "video" || track.readyState === "ended") return;
+    setRemoteScreenStreams((current) => ({ ...current, [peerId]: new MediaStream([track]) }));
+    setPinnedTile(`screen-${peerId}`);
+  };
+
   const ensurePeer = (peerId: string) => {
     const existing = peers.current.get(peerId);
     if (existing) return existing;
@@ -418,25 +452,32 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     if (screenTrack.current && screenStream.current) {
       const sender = peer.addTrack(screenTrack.current, screenStream.current);
       screenSenders.current.set(peerId, sender);
-      sendSignal(peerId, "screen_share_started", { streamId: screenStream.current.id });
+      sendSignal(peerId, "screen_share_started", { trackId: screenTrack.current.id });
     }
     peer.onicecandidate = (event) => { if (event.candidate) sendSignal(peerId, "candidate", event.candidate.toJSON()); };
     peer.ontrack = (event) => {
-      const stream = event.streams[0] ?? new MediaStream([event.track]);
-      const expectedScreenId = remoteScreenIds.current.get(peerId);
-      if (event.track.kind === "video" && expectedScreenId && stream.id === expectedScreenId) {
-        setRemoteScreenStreams((current) => ({ ...current, [peerId]: stream }));
-      } else {
-        setRemoteStreams((current) => ({ ...current, [peerId]: stream }));
+      const track = event.track;
+      let tracks = remoteMediaTracks.current.get(peerId);
+      if (!tracks) {
+        tracks = new Map();
+        remoteMediaTracks.current.set(peerId, tracks);
       }
-      event.track.onended = () => {
-        if (expectedScreenId && stream.id === expectedScreenId) setRemoteScreenStreams((current) => { const next = { ...current }; delete next[peerId]; return next; });
+      tracks.set(track.id, track);
+
+      if (remoteScreenIds.current.get(peerId) === track.id) showRemoteScreen(peerId, track);
+      refreshRemoteCameraStream(peerId);
+
+      track.onended = () => {
+        remoteMediaTracks.current.get(peerId)?.delete(track.id);
+        if (remoteScreenIds.current.get(peerId) === track.id) removeRemoteScreen(peerId);
+        refreshRemoteCameraStream(peerId);
       };
     };
     peer.onconnectionstatechange = () => {
       if (["failed", "closed", "disconnected"].includes(peer.connectionState)) {
+        remoteMediaTracks.current.delete(peerId);
+        removeRemoteScreen(peerId);
         setRemoteStreams((current) => { const next = { ...current }; delete next[peerId]; return next; });
-        setRemoteScreenStreams((current) => { const next = { ...current }; delete next[peerId]; return next; });
       }
     };
     peers.current.set(peerId, peer);
@@ -468,16 +509,21 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       setMediaRequest("mic"); setNotice("The host asked you to unmute. You remain in control of your microphone.");
       return;
     }
-    if (signal.signalType === "screen_share_started") {
-      const data = JSON.parse(signal.payload) as { streamId?: string };
-      if (data.streamId) remoteScreenIds.current.set(signal.fromParticipantId, data.streamId);
-      return;
-    }
-    if (signal.signalType === "screen_share_stopped") {
-      remoteScreenIds.current.delete(signal.fromParticipantId);
-      setRemoteScreenStreams((current) => { const next = { ...current }; delete next[signal.fromParticipantId]; return next; });
-      return;
-    }
+        if (signal.signalType === "screen_share_started") {
+          const data = JSON.parse(signal.payload) as { trackId?: string };
+          if (data.trackId) {
+            remoteScreenIds.current.set(signal.fromParticipantId, data.trackId);
+            const track = remoteMediaTracks.current.get(signal.fromParticipantId)?.get(data.trackId);
+            if (track) showRemoteScreen(signal.fromParticipantId, track);
+            refreshRemoteCameraStream(signal.fromParticipantId);
+          }
+          return;
+        }
+        if (signal.signalType === "screen_share_stopped") {
+          removeRemoteScreen(signal.fromParticipantId);
+          refreshRemoteCameraStream(signal.fromParticipantId);
+          return;
+        }
     const peer = ensurePeer(signal.fromParticipantId);
     const payload = JSON.parse(signal.payload) as RTCSessionDescriptionInit | RTCIceCandidateInit;
     if (signal.signalType === "offer") {
@@ -736,7 +782,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         }
         const sender = peer.addTrack(track, display);
         screenSenders.current.set(peerId, sender);
-        sendSignal(peerId, "screen_share_started", { streamId: display.id });
+          sendSignal(peerId, "screen_share_started", { trackId: track.id });
         await offerTo(peerId, true);
       }
 
