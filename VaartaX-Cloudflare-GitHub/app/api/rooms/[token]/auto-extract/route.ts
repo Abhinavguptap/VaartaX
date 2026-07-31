@@ -6,7 +6,7 @@ import { sendTaskEmail } from "@/lib/email";
 import { extractMeetingUpdates } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
-const MIN_AUTOMATION_CONFIDENCE = 0.78;
+const MIN_AUTOMATION_CONFIDENCE = 0.72;
 
 export async function POST(_request: Request, context: { params: Promise<{ token: string }> }) {
   try {
