@@ -43,6 +43,22 @@ type TranslationStatus = "idle" | "connecting" | "live" | "needs-key" | "error";
 
 const rtcConfig: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 
+async function safeJson<T>(response: Response): Promise<T> {
+  const raw = await response.text();
+  if (!raw) {
+    throw new Error(
+      response.ok
+        ? "The server returned an empty response. This usually means the Cloudflare Worker restarted or hit its time limit — please try again in a moment."
+        : `Server error (${response.status}). The Worker returned no details — check your Cloudflare Worker logs (wrangler tail) for the real cause.`,
+    );
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new Error(`Server returned an unexpected response (${response.status}). Check Cloudflare Worker logs for the underlying error.`);
+  }
+}
+
 export default function MeetingRoom({ token, signedInViewer }: { token: string; signedInViewer: { displayName: string; email: string } | null }) {
   const [room, setRoom] = useState<RoomData | null>(null);
   const [displayName, setDisplayName] = useState(signedInViewer?.displayName ?? "");
@@ -309,7 +325,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ participantId: participantId.current, participantSecret: participantSecret.current, targetLanguage: language }),
       });
-      const body = await response.json() as { token?: string; model?: string; code?: string; error?: string };
+      const body = await safeJson<{ token?: string; model?: string; code?: string; error?: string }>(response);
       if (!response.ok || !body.token) {
         if (body.code === "AI_NOT_CONFIGURED") {
           releaseTranslationResources();
@@ -358,7 +374,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const fetchRoom = async () => {
     const response = await fetch(endpoint, { cache: "no-store" });
-    const body = await response.json() as RoomData & { error?: string };
+    const body = await safeJson<RoomData & { error?: string }>(response);
     if (!response.ok) throw new Error(body.error ?? "Meeting room unavailable");
     setRoom(body);
     setNow(Date.parse(body.serverTime));
@@ -404,7 +420,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const post = async <T,>(payload: Record<string, unknown>): Promise<T> => {
     const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, participantSecret: participantSecret.current || undefined }) });
-    const body = await response.json() as T & { error?: string };
+    const body = await safeJson<T & { error?: string }>(response);
     if (!response.ok) throw new Error(body.error ?? "Room action failed");
     return body;
   };
@@ -565,7 +581,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setAiAutomation("analyzing");
     try {
       const response = await fetch(`${endpoint}/auto-extract`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-      const body = await response.json() as { createdTasks?: RoomTask[]; createdDecisions?: RoomDecision[]; processedCount?: number; error?: string; code?: string };
+      const body = await safeJson<{ createdTasks?: RoomTask[]; createdDecisions?: RoomDecision[]; processedCount?: number; error?: string; code?: string }>(response);
       if (!response.ok) {
         autoProcessedCount.current = Math.max(autoProcessedCount.current, targetCount);
         if (body.code === "AI_NOT_CONFIGURED") {
@@ -616,7 +632,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       try {
         const url = `${endpoint}?participantId=${encodeURIComponent(participantId.current)}&participantSecret=${encodeURIComponent(participantSecret.current)}&signalSince=${encodeURIComponent(signalSince.current)}`;
         const response = await fetch(url, { cache: "no-store" });
-        const body = await response.json() as RoomData;
+        const body = await safeJson<RoomData>(response);
         if (!response.ok || cancelled) return;
         if (body.admissionStatus === "pending") { setRoom(body); setWaitingForAdmission(true); return; }
         if (waitingForAdmission && body.admissionStatus === "admitted") { setWaitingForAdmission(false); setNotice("The host admitted you to the meeting."); window.setTimeout(() => startListening(), 250); }
@@ -930,7 +946,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       const blob = new Blob(recordingChunks.current, { type: mediaRecorder.mimeType || "video/webm" });
       if (!blob.size) return;
       const form = new FormData(); form.append("file", new File([blob], `vaartax-${room?.meeting.roomCode ?? "meeting"}-${Date.now()}.webm`, { type: blob.type })); form.append("meetingId", room?.meeting.id ?? "");
-      void fetch("/api/recordings", { method: "POST", body: form }).then(async (response) => { if (!response.ok) throw new Error((await response.json() as { error?: string }).error ?? "Upload failed"); setNotice("Host recording saved securely."); }).catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : "Recording could not be saved"));
+      void fetch("/api/recordings", { method: "POST", body: form }).then(async (response) => { if (!response.ok) throw new Error((await safeJson<{ error?: string }>(response)).error ?? "Upload failed"); setNotice("Host recording saved securely."); }).catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : "Recording could not be saved"));
     };
     recorder.current = mediaRecorder; mediaRecorder.start(1000); setRecording(true); setNotice("Host recording is active.");
   };
@@ -1079,7 +1095,7 @@ function DecisionPanel({ decisions, onCreate }: { decisions: RoomDecision[]; onC
 
 function AiPanel({ enabled, endpoint }: { enabled: boolean; endpoint: string }) {
   const [question, setQuestion] = useState(""); const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]); const [loading, setLoading] = useState(false); const [error, setError] = useState("");
-  const ask = async (event: FormEvent) => { event.preventDefault(); if (!question.trim() || !enabled) return; const value = question; setQuestion(""); setMessages((current) => [...current, { role: "user", text: value }]); setLoading(true); setError(""); try { const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: value }) }); const body = await response.json() as { answer?: string; error?: string }; if (!response.ok) throw new Error(body.error ?? "Chatbot unavailable"); setMessages((current) => [...current, { role: "assistant", text: body.answer ?? "" }]); } catch (cause) { setError(cause instanceof Error ? cause.message : "Chatbot unavailable"); } finally { setLoading(false); } };
+  const ask = async (event: FormEvent) => { event.preventDefault(); if (!question.trim() || !enabled) return; const value = question; setQuestion(""); setMessages((current) => [...current, { role: "user", text: value }]); setLoading(true); setError(""); try { const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: value }) }); const body = await safeJson<{ answer?: string; error?: string }>(response); if (!response.ok) throw new Error(body.error ?? "Chatbot unavailable"); setMessages((current) => [...current, { role: "assistant", text: body.answer ?? "" }]); } catch (cause) { setError(cause instanceof Error ? cause.message : "Chatbot unavailable"); } finally { setLoading(false); } };
   return <section className="panel-content ai-panel"><header><div><h2>Meeting chatbot</h2><p>Answers grounded in this live record</p></div><span className="ai-badge"><Sparkles size={13} /> AI</span></header>{!enabled ? <EmptyLive icon={ShieldCheck} title="Owner access only" text="Sign in as the meeting owner to use AI. Guests can still contribute transcripts, tasks, and decisions." /> : <><div className="chat-feed">{messages.length ? messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><span>{message.role === "assistant" ? <Bot size={15} /> : <UserRound size={15} />}</span><p>{message.text}</p></article>) : <div className="ai-welcome"><span><Bot size={25} /></span><h3>Ask about this meeting</h3><p>Try “What decisions have we made?” or “Who owns the open tasks?”</p></div>}{loading ? <article className="assistant"><span><Bot size={15} /></span><p><LoaderCircle className="spin" size={15} /> Reading the meeting record…</p></article> : null}</div>{error ? <p className="form-error ai-error">{error}</p> : null}<form className="live-composer" onSubmit={ask}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask the meeting chatbot…" /><button disabled={loading} aria-label="Ask AI"><Send size={17} /></button></form></>}</section>;
 }
 
