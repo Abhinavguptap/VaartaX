@@ -10,7 +10,7 @@ import {
   Gavel, LoaderCircle, Mic, MicOff, PhoneOff, Plus, Radio, Send, ShieldCheck, Sparkles,
   UserRound, Users, Video, Volume2, Circle, Square, MonitorUp,
   MessageCircle, PenLine, Trash2, X,
-  SlidersHorizontal, UserCog, Languages,
+  SlidersHorizontal, UserCog, Languages, PanelRightClose, PanelRightOpen,
 } from "lucide-react";
 
 type Meeting = { id: string; title: string; roomCode: string; status: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null };
@@ -77,6 +77,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [targetLanguage, setTargetLanguage] = useState<LiveTranslationLanguageCode>("en");
   const [translationInputText, setTranslationInputText] = useState("");
   const [translationOutputText, setTranslationOutputText] = useState("");
+  const [livePanelOpen, setLivePanelOpen] = useState(true);
 
   const participantId = useRef("");
   const participantSecret = useRef("");
@@ -992,7 +993,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     {mediaRequest === "mic" ? <div className="media-request"><Mic size={19} /><div><strong>The host asked you to unmute</strong><small>Your microphone stays off until you approve.</small></div><button className="btn btn-primary compact" onClick={() => void acceptUnmuteRequest()}>Unmute</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline unmute request"><X size={17} /></button></div> : null}
     <div className="meeting-body">
       <section className="video-stage">
-        <div className={`meeting-media-layout ${(hasAnyShare || hasPinnedFocus) ? "focus-mode" : ""}`}>
+        <div className={`meeting-media-layout ${hasPinnedFocus ? "focus-mode" : hasAnyShare ? "focus-mode share-mode" : ""}`}>
           {hasPinnedFocus ? (
             <div className="focus-stage">
               {pinnedTile === "local-screen" && screenSharing ? (
@@ -1006,10 +1007,16 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
               ) : null}
             </div>
           ) : hasAnyShare ? (
-            <div className="shared-stage">
-              {screenSharing ? <div className="video-tile shared-content main-focus"><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className="pin-tile" onClick={() => setPinnedTile("local-screen")}>Pin</button></div> : null}
-              {!screenSharing ? Object.entries(remoteScreenStreams).slice(0, 1).map(([id, stream]) => <RemoteVideo key={`screen-${id}`} stream={stream} name={`${room.participants.find((p) => p.id === id)?.displayName ?? "Participant"}'s screen`} muted={false} translating={false} isScreen onPin={() => setPinnedTile(`screen-${id}`)} />) : null}
-            </div>
+            <>
+              <div className="shared-stage">
+                {screenSharing ? <div className="video-tile shared-content main-focus"><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className="pin-tile" onClick={() => setPinnedTile("local-screen")}>Pin</button></div> : null}
+                {!screenSharing ? Object.entries(remoteScreenStreams).slice(0, 1).map(([id, stream]) => <RemoteVideo key={`screen-${id}`} stream={stream} name={`${room.participants.find((p) => p.id === id)?.displayName ?? "Participant"}'s screen`} muted={false} translating={false} isScreen onPin={() => setPinnedTile(`screen-${id}`)} />) : null}
+              </div>
+              <div className="participant-strip">
+                <div className="video-tile local"><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile" onClick={() => setPinnedTile("local-camera")}>Pin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
+                {others.map((person) => remoteStreams[person.id] ? <RemoteVideo key={person.id} stream={remoteStreams[person.id]} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled && person.translationConsent} translating={translationEnabled && person.translationConsent} onPin={() => setPinnedTile(person.id)} /> : <ParticipantVideoPlaceholder key={person.id} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} />)}
+              </div>
+            </>
           ) : (
             <div className={`video-grid ${others.length ? "has-remotes" : ""}`}>
               <div className="video-tile local"><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile" onClick={() => setPinnedTile("local-camera")}>Pin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
@@ -1022,15 +1029,25 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
         <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? () => void handleHostHangup() : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
+        <button
+          className={`live-panel-toggle ${livePanelOpen ? "is-open" : ""}`}
+          onClick={() => setLivePanelOpen((value) => !value)}
+          aria-label={livePanelOpen ? "Hide transcript, tasks, decisions, chat and AI panel" : "Show transcript, tasks, decisions, chat and AI panel"}
+          aria-expanded={livePanelOpen}
+        >
+          {livePanelOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+        </button>
       </section>
-      <aside className="live-panel">
-        <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
-        {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} manual={manualTranscript} setManual={setManualTranscript} onManual={addManualTranscript} /> : null}
-        {tab === "tasks" ? <TaskPanel tasks={room.tasks} onCreate={async (payload) => { const result = await post<{ task: RoomTask }>({ action: "task", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, tasks: [...current.tasks, result.task] } : current); setNotice(result.task.emailStatus === "sent" ? "Task saved and emailed" : result.task.assigneeEmail ? "Task saved; email provider needs configuration" : "Task saved"); }} /> : null}
-        {tab === "decisions" ? <DecisionPanel decisions={room.decisions} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); }} /> : null}
-        {tab === "chat" ? <LiveChatPanel messages={room.liveChat} currentParticipantId={currentParticipantId} value={chatMessage} setValue={setChatMessage} onSend={sendChat} /> : null}
-        {tab === "ai" ? <AiPanel enabled={room.canUseAi} endpoint={`${endpoint}/ai`} /> : null}
-      </aside>
+      {livePanelOpen ? (
+        <aside className="live-panel">
+          <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
+          {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} manual={manualTranscript} setManual={setManualTranscript} onManual={addManualTranscript} /> : null}
+          {tab === "tasks" ? <TaskPanel tasks={room.tasks} onCreate={async (payload) => { const result = await post<{ task: RoomTask }>({ action: "task", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, tasks: [...current.tasks, result.task] } : current); setNotice(result.task.emailStatus === "sent" ? "Task saved and emailed" : result.task.assigneeEmail ? "Task saved; email provider needs configuration" : "Task saved"); }} /> : null}
+          {tab === "decisions" ? <DecisionPanel decisions={room.decisions} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); }} /> : null}
+          {tab === "chat" ? <LiveChatPanel messages={room.liveChat} currentParticipantId={currentParticipantId} value={chatMessage} setValue={setChatMessage} onSend={sendChat} /> : null}
+          {tab === "ai" ? <AiPanel enabled={room.canUseAi} endpoint={`${endpoint}/ai`} /> : null}
+        </aside>
+      ) : null}
     </div>
   </main>;
 }
