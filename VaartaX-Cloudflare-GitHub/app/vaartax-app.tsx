@@ -6,7 +6,7 @@ import {
   ArrowRight, Bot, CalendarClock, CalendarDays, Check, CheckCircle2, CheckSquare2, ChevronRight,
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
-  ChevronLeft,
+  ChevronLeft, Hash, Mail,
 } from "lucide-react";
 
 type View = "Overview" | "Meetings" | "Tasks" | "Decisions" | "Settings";
@@ -38,6 +38,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
   const [error, setError] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [joinCodeOpen, setJoinCodeOpen] = useState(false);
   const [created, setCreated] = useState<{ meeting: Meeting; inviteUrl: string } | null>(null);
   const [toast, setToast] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -106,7 +107,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <section className="vx-workspace">
         <header className="vx-topbar">
           <div><button className="vx-icon mobile-only" onClick={() => setMobileNav(true)} aria-label="Open navigation"><Menu size={20} /></button><div><small>VaartaX workspace</small><strong>{view}</strong></div></div>
-          <div className="top-actions"><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button><button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
+          <div className="top-actions"><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button><button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
         </header>
 
         <div className="vx-content">
@@ -137,6 +138,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       </section>
 
       {createOpen ? <CreateMeetingModal onClose={() => setCreateOpen(false)} onCreated={(result) => { setCreateOpen(false); setCreated(result); setData((current) => ({ ...current, meetings: [result.meeting, ...current.meetings] })); }} /> : null}
+      {joinCodeOpen ? <JoinByCodeModal onClose={() => setJoinCodeOpen(false)} /> : null}
       {created ? <ShareModal result={created} onClose={() => setCreated(null)} onEnter={() => openRoom(created.meeting)} onToast={setToast} /> : null}
       {uploadOpen ? <UploadRecordingModal onClose={() => setUploadOpen(false)} onComplete={(message) => { setUploadOpen(false); setToast(message); void load(); }} /> : null}
       {toast ? <div className="vx-toast"><CheckCircle2 size={17} /> {toast}</div> : null}
@@ -203,6 +205,45 @@ function TaskList({ tasks, onToggle, meetingName }: { tasks: Task[]; onToggle: (
   return <div className="task-list">{tasks.map((task) => <article className={task.status === "completed" ? "completed" : ""} key={task.id}><button className="task-check" onClick={() => onToggle(task)} aria-label={`${task.status === "completed" ? "Reopen" : "Complete"} ${task.title}`}>{task.status === "completed" ? <Check size={13} /> : null}</button><div><strong>{task.title}</strong><small>{meetingName.get(task.meetingId) ?? "Meeting"}</small></div><span className="task-assignee">{task.assignee}</span><span className="task-deadline">{task.deadline || "No deadline"}</span><span className={`email-state ${task.emailStatus}`}>{task.emailStatus === "sent" ? "Emailed" : task.assigneeEmail ? "Email pending" : "No email"}</span></article>)}</div>;
 }
 
+function JoinByCodeModal({ onClose }: { onClose: () => void }) {
+  const [code, setCode] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!code.trim()) return;
+    setSubmitting(true); setError("");
+    try {
+      const response = await fetch(`/api/meetings/lookup?code=${encodeURIComponent(code.trim())}`);
+      const raw = await response.text();
+      const body = raw ? JSON.parse(raw) as { inviteToken?: string; error?: string } : {};
+      if (!response.ok || !body.inviteToken) throw new Error(body.error ?? "No meeting found with that code");
+      window.location.href = `/join/${body.inviteToken}`;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No meeting found with that code");
+      setSubmitting(false);
+    }
+  };
+  return <Modal title="Join with a meeting code" subtitle="Enter the room code shown to the host, e.g. VTX-425078." onClose={onClose}>
+    <form className="create-form" onSubmit={submit}>
+      <label>Meeting code
+        <input
+          value={code}
+          onChange={(event) => setCode(event.target.value.toUpperCase())}
+          placeholder="VTX-425078"
+          autoFocus
+          maxLength={12}
+        />
+      </label>
+      {error ? <p className="form-error">{error}</p> : null}
+      <button className="btn btn-primary full" disabled={submitting || !code.trim()}>
+        {submitting ? <LoaderCircle className="spin" size={17} /> : <Hash size={17} />}
+        {submitting ? "Looking up room…" : "Join meeting"}
+      </button>
+    </form>
+  </Modal>;
+}
+
 function CreateMeetingModal({ onClose, onCreated }: { onClose: () => void; onCreated: (result: { meeting: Meeting; inviteUrl: string }) => void }) {
   const [mode, setMode] = useState<"instant" | "scheduled">("instant");
   const [title, setTitle] = useState("");
@@ -254,7 +295,12 @@ function UploadRecordingModal({ onClose, onComplete }: { onClose: () => void; on
 
 function ShareModal({ result, onClose, onEnter, onToast }: { result: { meeting: Meeting; inviteUrl: string }; onClose: () => void; onEnter: () => void; onToast: (message: string) => void }) {
   const copy = async () => { await navigator.clipboard?.writeText(result.inviteUrl); onToast("Secure invite link copied"); };
-  return <Modal title={result.meeting.status === "live" ? "Your room is live" : "Meeting scheduled"} subtitle="Share this link with anyone you want in the meeting." onClose={onClose}><div className="share-room"><span className="room-ready-icon"><CheckCircle2 size={28} /></span><h3>{result.meeting.title}</h3><code>{result.meeting.roomCode}</code><label>Public invite link<div><input readOnly value={result.inviteUrl} /><button className="vx-icon" onClick={copy}><Copy size={17} /></button></div></label><p><ShieldCheck size={15} /> Anyone with this unguessable link can join. Your dashboard remains account-protected.</p><button className="btn btn-primary full" onClick={onEnter}><Video size={17} /> Enter meeting room</button></div></Modal>;
+  const copyCode = async () => { await navigator.clipboard?.writeText(result.meeting.roomCode); onToast("Meeting code copied"); };
+  const subject = `Join my VaartaX meeting: ${result.meeting.title}`;
+  const body = `You're invited to join "${result.meeting.title}" on VaartaX.\n\nJoin link: ${result.inviteUrl}\nMeeting code: ${result.meeting.roomCode}`;
+  const mailtoHref = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const gmailHref = `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  return <Modal title={result.meeting.status === "live" ? "Your room is live" : "Meeting scheduled"} subtitle="Share this link with anyone you want in the meeting." onClose={onClose}><div className="share-room"><span className="room-ready-icon"><CheckCircle2 size={28} /></span><h3>{result.meeting.title}</h3><div className="room-code-row"><code>{result.meeting.roomCode}</code><button className="vx-icon" onClick={copyCode} aria-label="Copy meeting code"><Copy size={16} /></button></div><label>Public invite link<div><input readOnly value={result.inviteUrl} /><button className="vx-icon" onClick={copy}><Copy size={17} /></button></div></label><div className="invite-email-row"><a className="btn btn-glass" href={mailtoHref}><Mail size={16} /> Email invite</a><a className="btn btn-glass" href={gmailHref} target="_blank" rel="noreferrer"><Mail size={16} /> Open in Gmail</a></div><p><ShieldCheck size={15} /> Anyone with this unguessable link can join. Your dashboard remains account-protected.</p><button className="btn btn-primary full" onClick={onEnter}><Video size={17} /> Enter meeting room</button></div></Modal>;
 }
 
 function Modal({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: React.ReactNode }) { return <div className="modal-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}><section className="vx-modal" role="dialog" aria-modal="true"><header><div><h2>{title}</h2><p>{subtitle}</p></div><button className="vx-icon" onClick={onClose} aria-label="Close"><X size={18} /></button></header>{children}</section></div>; }
