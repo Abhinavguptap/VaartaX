@@ -42,22 +42,29 @@ type SpeechRecognitionLike = {
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 type TranslationStatus = "idle" | "connecting" | "live" | "needs-key" | "error";
 
+// Explicit mic constraints instead of a bare `audio: true`. This matters
+// most for built-in laptop mics (no headset): echoCancellation stops your
+// own speaker output from feeding back in, noiseSuppression cuts room/fan
+// noise, and autoGainControl boosts a quiet, far-from-the-mic voice up to
+// a usable level — headset mics are close-range and already clean, so this
+// mainly helps the no-headphone case the user is asking about.
+const micAudioConstraints: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  channelCount: 1,
+};
+
 const rtcConfig: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 
-// Web Speech API needs a full BCP-47 locale (e.g. "gu-IN"), not the bare
-// ISO code VaartaX's live-translation feature uses. This is what the
-// browser's on-device/streaming recognizer uses to interpret raw audio —
-// picking the right one here is what actually lets it hear Gujarati,
-// Hindi, Tamil, etc. correctly instead of forcing everything through
-// whatever the browser's UI locale happens to be.
-const SPEECH_RECOGNITION_LANGUAGES: Array<[string, string]> = [
-  ["en-IN", "English (India)"], ["en-US", "English (US)"], ["en-GB", "English (UK)"],
-  ["hi-IN", "Hindi"], ["gu-IN", "Gujarati"], ["mr-IN", "Marathi"], ["bn-IN", "Bengali"],
-  ["ta-IN", "Tamil"], ["te-IN", "Telugu"], ["kn-IN", "Kannada"], ["ml-IN", "Malayalam"],
-  ["pa-IN", "Punjabi"], ["ur-IN", "Urdu"], ["or-IN", "Odia"], ["as-IN", "Assamese"],
-  ["es-ES", "Spanish"], ["fr-FR", "French"], ["de-DE", "German"], ["pt-BR", "Portuguese (Brazil)"],
-  ["ar-SA", "Arabic"], ["zh-CN", "Chinese (Mandarin)"], ["ja-JP", "Japanese"], ["ko-KR", "Korean"],
-  ["ru-RU", "Russian"], ["id-ID", "Indonesian"],
+// Not shown in any UI — used only to silently auto-detect what's being
+// spoken (see startListening). The Web Speech API has no true "detect any
+// language" mode, so this rotates through candidates whenever the current
+// one keeps failing to catch anything, until one actually recognizes speech.
+const SPEECH_LANG_CANDIDATES = [
+  "en-IN", "hi-IN", "gu-IN", "mr-IN", "bn-IN", "ta-IN", "te-IN",
+  "kn-IN", "ml-IN", "pa-IN", "ur-IN", "en-US", "es-ES", "fr-FR",
+  "ar-SA", "zh-CN",
 ];
 
 async function safeJson<T>(response: Response): Promise<T> {
@@ -111,11 +118,18 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [translationInputText, setTranslationInputText] = useState("");
   const [translationOutputText, setTranslationOutputText] = useState("");
   const [livePanelOpen, setLivePanelOpen] = useState(true);
-  const [speechLang, setSpeechLang] = useState<string>(() => {
-    if (typeof navigator === "undefined") return "en-IN";
-    const detected = navigator.language;
-    return SPEECH_RECOGNITION_LANGUAGES.some(([code]) => code === detected) ? detected : "en-IN";
-  });
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const hideControlsTimer = useRef<number | null>(null);
+  const showControls = () => {
+    setControlsVisible(true);
+    if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current);
+    hideControlsTimer.current = window.setTimeout(() => setControlsVisible(false), 2600);
+  };
+  useEffect(() => {
+    showControls();
+    return () => { if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const participantId = useRef("");
   const participantSecret = useRef("");
@@ -128,6 +142,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const processedSignals = useRef(new Set<string>());
   const signalSince = useRef("1970-01-01T00:00:00.000Z");
   const recognition = useRef<SpeechRecognitionLike | null>(null);
+  const speechLangIndex = useRef(0);
+  const speechNoResultStreak = useRef(0);
   const elapsedStart = useRef(0);
   const autoScheduledCount = useRef(0);
   const autoProcessedCount = useRef(0);
@@ -216,9 +232,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   if (context.state === "suspended") void context.resume();
 
-  // Never let old translated audio build up.
-  // If the queue is more than 1.5 seconds behind, discard it and stay live.
-  if (translationPlaybackTime.current - context.currentTime > 1.5) {
+  // Never let old translated audio build up. Keep this tight — anything
+  // more than ~0.4s behind is already perceptible as lag and erodes trust
+  // in "live" translation, so trim aggressively rather than letting a
+  // backlog grow.
+  if (translationPlaybackTime.current - context.currentTime > 0.45) {
     stopTranslationPlayback();
   }
 
@@ -283,8 +301,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     if (!session) return;
     const pending = translationPcmBuffer.current;
     for (const sample of samples) pending.push(sample);
-    while (pending.length >= 1600) {
-      const chunk = pending.splice(0, 1600);
+    while (pending.length >= 800) {
+      const chunk = pending.splice(0, 800);
       try {
         session.sendRealtimeInput({ audio: { data: pcm16ToBase64(chunk), mimeType: "audio/pcm;rate=16000" } });
       } catch {
@@ -299,7 +317,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     translationInputSources.current.forEach((source) => source.disconnect());
     translationInputSources.current = [];
     if (!translationProcessor.current) {
-      const processor = context.createScriptProcessor(4096, 1, 1);
+      const processor = context.createScriptProcessor(2048, 1, 1);
       const silentGain = context.createGain();
       silentGain.gain.value = 0;
       processor.connect(silentGain).connect(context.destination);
@@ -337,8 +355,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setTranslationStatus("connecting");
     setTranslationInputText("");
     setTranslationOutputText("");
-    translationInputContext.current = new AudioContext();
-    translationOutputContext.current = new AudioContext();
+    translationInputContext.current = new AudioContext({ latencyHint: "interactive" });
+    translationOutputContext.current = new AudioContext({ latencyHint: "interactive" });
     void translationInputContext.current.resume();
     void translationOutputContext.current.resume();
     try {
@@ -393,12 +411,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       setNotice(cause instanceof Error ? cause.message : "Live translation could not start");
     }
   };
-
-  useEffect(() => {
-    const detected = navigator.language;
-    if (SPEECH_RECOGNITION_LANGUAGES.some(([code]) => code === detected)) setSpeechLang(detected);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const fetchRoom = async () => {
     const response = await fetch(endpoint, { cache: "no-store" });
@@ -706,7 +718,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const startMedia = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: micAudioConstraints });
       localStream.current = stream;
       if (localVideo.current) localVideo.current.srcObject = stream;
       for (const peer of peers.current.values()) {
@@ -759,7 +771,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     let tracks = localStream.current?.getAudioTracks() ?? [];
     try {
       if (!tracks.length) {
-        const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        const audioStream = await navigator.mediaDevices.getUserMedia({ audio: micAudioConstraints, video: false });
         tracks = audioStream.getAudioTracks();
         if (!localStream.current) localStream.current = new MediaStream();
         tracks.forEach((track) => localStream.current!.addTrack(track));
@@ -844,9 +856,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   };
   const elapsed = () => { const seconds = Math.floor((Date.now() - elapsedStart.current) / 1000); return `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`; };
 
-  const speechLangRef = useRef(speechLang);
-  useEffect(() => { speechLangRef.current = speechLang; }, [speechLang]);
-
   const postTranscriptSegment = async (text: string, attempt = 1): Promise<void> => {
     try {
       await post({ action: "transcript", participantId: participantId.current, content: text });
@@ -865,14 +874,35 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!Recognition) { setNotice("Live speech recognition is not supported in this browser. Use the transcript text box instead."); return; }
     const service = new Recognition();
-    service.continuous = true; service.interimResults = true; service.lang = speechLang || navigator.language || "en-IN";
+    // No manual language selection. Start with the browser's own locale
+    // (usually correct), then, if a few restarts in a row catch nothing at
+    // all, silently rotate through common candidate languages until one
+    // actually picks up real speech — then lock onto it. Whatever text
+    // comes out is translated to English server-side regardless of source
+    // language (translateTranscriptToEnglish), so detection just needs to
+    // get the *recognition* language close enough to catch real words.
+    service.continuous = true; service.interimResults = true;
+    service.lang = SPEECH_LANG_CANDIDATES[speechLangIndex.current] ?? navigator.language ?? "en-IN";
+    const restart = () => { try { service.start(); recognition.current = service; setListening(true); } catch { /* browser is already restarting it */ } };
+    const rotateLanguageIfStuck = () => {
+      speechNoResultStreak.current += 1;
+      if (speechNoResultStreak.current >= 4) {
+        speechLangIndex.current = (speechLangIndex.current + 1) % SPEECH_LANG_CANDIDATES.length;
+        service.lang = SPEECH_LANG_CANDIDATES[speechLangIndex.current];
+        speechNoResultStreak.current = 0;
+      }
+    };
     service.onresult = (event) => {
       let draft = "";
+      let gotFinal = false;
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const text = event.results[index][0].transcript.trim();
-        if (event.results[index].isFinal && text) void postTranscriptSegment(text);
+        if (event.results[index].isFinal && text) { void postTranscriptSegment(text); gotFinal = true; }
         else draft += `${text} `;
       }
+      // Real speech was recognized — this is the right language. Stop
+      // rotating and stay here.
+      if (gotFinal || draft.trim()) speechNoResultStreak.current = 0;
       setInterim(draft.trim());
     };
     service.onend = () => {
@@ -881,7 +911,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       setInterim("");
       // Restart immediately (no artificial delay) so a mid-sentence pause
       // in the browser's recognizer never becomes a real gap in capture.
-      if (joined && !waitingForAdmission) { try { service.lang = speechLangRef.current || navigator.language || "en-IN"; service.start(); recognition.current = service; setListening(true); } catch { /* browser is already restarting it */ } }
+      if (joined && !waitingForAdmission) { rotateLanguageIfStuck(); restart(); }
     };
     service.onerror = (event) => {
       recognition.current = null;
@@ -893,7 +923,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       // capture (permission denied, no mic, network down).
       const benign = event.error === "no-speech" || event.error === "aborted";
       if (benign) {
-        if (joined && !waitingForAdmission) { try { service.lang = speechLangRef.current || navigator.language || "en-IN"; service.start(); recognition.current = service; setListening(true); } catch { /* already restarting */ } }
+        if (joined && !waitingForAdmission) { rotateLanguageIfStuck(); restart(); }
         return;
       }
       if (event.error === "not-allowed" || event.error === "service-not-allowed") {
@@ -901,17 +931,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         return;
       }
       setNotice("Live transcription temporarily stopped and will restart automatically.");
-      if (joined && !waitingForAdmission) window.setTimeout(() => { try { service.lang = speechLangRef.current || navigator.language || "en-IN"; service.start(); recognition.current = service; setListening(true); } catch { /* already restarting */ } }, 250);
+      if (joined && !waitingForAdmission) window.setTimeout(restart, 250);
     };
     recognition.current = service; service.start(); setListening(true); setNotice("Live transcript is listening on this device.");
   };
-  useEffect(() => {
-    // If the spoken-language selection changes mid-meeting, restart the
-    // recognizer so the new language takes effect immediately.
-    if (!listening || !recognition.current) return;
-    recognition.current.stop();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [speechLang]);
   useEffect(() => {
   if (!joined) return;
   if (!micOn) return;
@@ -1076,8 +1099,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 ) : null}
     {translationOpen ? <LiveTranslationPopover enabled={translationEnabled} status={translationStatus} language={targetLanguage} speakerCount={translationSpeakerCount} onLanguage={(language) => { setTargetLanguage(language); if (translationEnabled) void startLiveTranslation(language); }} onToggle={() => translationEnabled ? stopLiveTranslation() : void startLiveTranslation()} onClose={() => setTranslationOpen(false)} /> : null}
     {mediaRequest === "mic" ? <div className="media-request"><Mic size={19} /><div><strong>The host asked you to unmute</strong><small>Your microphone stays off until you approve.</small></div><button className="btn btn-primary compact" onClick={() => void acceptUnmuteRequest()}>Unmute</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline unmute request"><X size={17} /></button></div> : null}
-    <div className="meeting-body">
-      <section className="video-stage">
+    <div className={`meeting-body ${livePanelOpen ? "" : "panel-collapsed"}`}>
+      <section className="video-stage" onMouseMove={showControls} onMouseLeave={() => setControlsVisible(false)}>
         <div className={`meeting-media-layout ${hasPinnedFocus ? "focus-mode" : hasAnyShare ? "focus-mode share-mode" : ""}`}>
           {hasPinnedFocus ? (
             <div className="focus-stage">
@@ -1113,7 +1136,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
-        <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? () => void handleHostHangup() : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
+        <div className={`call-controls ${controlsVisible ? "" : "is-hidden"}`} onMouseEnter={showControls}><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? () => void handleHostHangup() : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
         <button
           className={`live-panel-toggle ${livePanelOpen ? "is-open" : ""}`}
           onClick={() => setLivePanelOpen((value) => !value)}
@@ -1126,7 +1149,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       {livePanelOpen ? (
         <aside className="live-panel">
           <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
-          {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} manual={manualTranscript} setManual={setManualTranscript} onManual={addManualTranscript} speechLang={speechLang} setSpeechLang={setSpeechLang} /> : null}
+          {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} manual={manualTranscript} setManual={setManualTranscript} onManual={addManualTranscript} /> : null}
           {tab === "tasks" ? <TaskPanel tasks={room.tasks} onCreate={async (payload) => { const result = await post<{ task: RoomTask }>({ action: "task", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, tasks: [...current.tasks, result.task] } : current); setNotice(result.task.emailStatus === "sent" ? "Task saved and emailed" : result.task.assigneeEmail ? "Task saved; email provider needs configuration" : "Task saved"); }} /> : null}
           {tab === "decisions" ? <DecisionPanel decisions={room.decisions} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); }} /> : null}
           {tab === "chat" ? <LiveChatPanel messages={room.liveChat} currentParticipantId={currentParticipantId} value={chatMessage} setValue={setChatMessage} onSend={sendChat} /> : null}
@@ -1137,9 +1160,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   </main>;
 }
 
-function TranscriptPanel({ transcript, interim, listening, automation, manual, setManual, onManual, speechLang, setSpeechLang }: { transcript: Segment[]; interim: string; listening: boolean; automation: "idle" | "analyzing" | "active" | "needs-key"; manual: string; setManual: (value: string) => void; onManual: (event: FormEvent) => void; speechLang: string; setSpeechLang: (value: string) => void }) {
+function TranscriptPanel({ transcript, interim, listening, automation, manual, setManual, onManual }: { transcript: Segment[]; interim: string; listening: boolean; automation: "idle" | "analyzing" | "active" | "needs-key"; manual: string; setManual: (value: string) => void; onManual: (event: FormEvent) => void }) {
   const automationLabel = automation === "analyzing" ? "AI analyzing" : automation === "active" ? "AI watching" : automation === "needs-key" ? "AI key needed" : listening ? "Listening" : "Paused";
-  return <section className="panel-content transcript-panel"><header><div><h2>Live transcript</h2><p>{listening ? "Listening and extracting outcomes" : "Participant-contributed record"}</p></div><span className={listening || automation === "active" || automation === "analyzing" ? "listening" : ""}><i /> {automationLabel}</span></header><label className="speech-lang-picker"><span>I&apos;m speaking</span><select value={speechLang} onChange={(event) => setSpeechLang(event.target.value)}>{SPEECH_RECOGNITION_LANGUAGES.map(([code, label]) => <option value={code} key={code}>{label}</option>)}</select></label><div className="transcript-feed">{transcript.length ? transcript.map((segment) => <article key={segment.id}><span>{initials(segment.speakerName)}</span><div><p><strong>{segment.speakerName}</strong><time>{formatTime(segment.createdAt)}</time></p><div>{segment.content}</div></div></article>) : <EmptyLive icon={Radio} title="Transcript is empty" text="Start live speech capture. AI will create clear tasks and record confirmed decisions automatically." />}{interim ? (
+  return <section className="panel-content transcript-panel"><header><div><h2>Live transcript</h2><p>{listening ? "Listening and extracting outcomes" : "Participant-contributed record"}</p></div><span className={listening || automation === "active" || automation === "analyzing" ? "listening" : ""}><i /> {automationLabel}</span></header><div className="transcript-feed">{transcript.length ? transcript.map((segment) => <article key={segment.id}><span>{initials(segment.speakerName)}</span><div><p><strong>{segment.speakerName}</strong><time>{formatTime(segment.createdAt)}</time></p><div>{segment.content}</div></div></article>) : <EmptyLive icon={Radio} title="Transcript is empty" text="Start live speech capture. AI will create clear tasks and record confirmed decisions automatically." />}{interim ? (
   <article className="interim">
     <span>…</span>
     <div>
