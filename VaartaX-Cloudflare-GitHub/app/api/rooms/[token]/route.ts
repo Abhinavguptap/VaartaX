@@ -208,18 +208,9 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     if (action === "transcript") {
       const rawContent = clean(payload.content, 2_000);
       if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
-      let content = rawContent;
-      try {
-  content = clean(
-    await translateTranscriptToEnglish(rawContent),
-    2_000
-  );
-} catch {
-  return Response.json(
-    { error: "Unable to translate transcript into English." },
-    { status: 503 }
-  );
-}
+      // translateTranscriptToEnglish never throws; on any Gemini failure it
+      // falls back to the original recognized text so nothing spoken is lost.
+      const content = clean(await translateTranscriptToEnglish(rawContent), 2_000) || rawContent;
       const [segment] = await db.insert(transcriptSegments).values({
         id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id, speakerName: participant.displayName, content,
       }).returning();
