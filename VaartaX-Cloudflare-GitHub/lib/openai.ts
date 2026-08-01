@@ -73,10 +73,12 @@ export async function translateTranscriptToEnglish(
 
     return getGeminiText(response) || cleanedContent;
   } catch (error) {
-    console.error("Transcript translation failed:", error);
+    console.error("Transcript translation failed, keeping original text:", error);
 
-    // Do not lose the transcript when Gemini temporarily fails.
-    throw new Error("Transcript translation failed.");
+    // Never lose what was actually said. If Gemini is rate-limited, over
+    // quota, or briefly unavailable, fall back to the raw recognized text
+    // rather than dropping the segment from the meeting record.
+    return cleanedContent;
   }
 }
 
@@ -229,28 +231,48 @@ async function geminiRequest(input: {
   responseJsonSchema?: Record<string, unknown>;
 }) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(input.model)}:generateContent?key=${encodeURIComponent(input.apiKey)}`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: input.systemInstruction }] },
+    contents: [{ role: "user", parts: [{ text: input.prompt }] }],
+    generationConfig: {
+      maxOutputTokens: input.maxOutputTokens,
+      ...(input.responseJsonSchema
+        ? { responseMimeType: "application/json", responseJsonSchema: input.responseJsonSchema }
+        : {}),
     },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: input.systemInstruction }] },
-      contents: [{ role: "user", parts: [{ text: input.prompt }] }],
-      generationConfig: {
-        maxOutputTokens: input.maxOutputTokens,
-        ...(input.responseJsonSchema
-          ? { responseMimeType: "application/json", responseJsonSchema: input.responseJsonSchema }
-          : {}),
-      },
-    }),
   });
 
-  if (!response.ok) {
+  const maxAttempts = 3;
+  let lastError: Error = new Error("Gemini request failed");
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body });
+    if (response.ok) return response.json();
+
     const detail = await response.text();
-    throw new Error(`Gemini request failed (${response.status}): ${detail.slice(0, 180)}`);
+    const friendly = friendlyGeminiError(response.status, detail);
+    lastError = new Error(friendly);
+
+    // Only retry on transient rate-limit/overload/server errors, and only
+    // if we have attempts left. Quota errors (429) briefly recover; other
+    // 4xx errors (bad key, bad request) will not, so fail fast on those.
+    const transient = response.status === 429 || response.status === 503 || response.status >= 500;
+    if (!transient || attempt === maxAttempts) throw lastError;
+    await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
   }
-  return response.json();
+  throw lastError;
+}
+
+function friendlyGeminiError(status: number, detail: string) {
+  let message = "";
+  try {
+    const parsed = JSON.parse(detail) as { error?: { message?: string } };
+    message = parsed.error?.message ?? "";
+  } catch {
+    message = detail.slice(0, 180);
+  }
+  if (status === 429) return "Gemini's request rate limit or quota was reached. This will recover automatically — check your plan and billing details if it persists.";
+  if (status === 503) return "Gemini is temporarily overloaded. Retrying automatically.";
+  return `Gemini request failed (${status})${message ? `: ${message}` : ""}`;
 }
 
 function getGeminiText(data: unknown) {
