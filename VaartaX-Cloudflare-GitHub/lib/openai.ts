@@ -248,14 +248,18 @@ async function geminiRequest(input: {
     const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body });
     if (response.ok) return response.json();
 
+    // 429 (quota/rate limit) will not recover within a few hundred
+    // milliseconds — retrying it immediately just burns more wall time
+    // and another attempt against the same exhausted quota. Fail fast
+    // with a typed error instead so callers can back off appropriately.
+    if (response.status === 429) throw new AiRateLimitedError();
+
     const detail = await response.text();
     const friendly = friendlyGeminiError(response.status, detail);
     lastError = new Error(friendly);
 
-    // Only retry on transient rate-limit/overload/server errors, and only
-    // if we have attempts left. Quota errors (429) briefly recover; other
-    // 4xx errors (bad key, bad request) will not, so fail fast on those.
-    const transient = response.status === 429 || response.status === 503 || response.status >= 500;
+    // Only retry genuinely transient server-side errors (overload/5xx).
+    const transient = response.status === 503 || response.status >= 500;
     if (!transient || attempt === maxAttempts) throw lastError;
     await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
   }
@@ -335,5 +339,14 @@ export class AiNotConfiguredError extends Error {
 
   constructor() {
     super("The meeting chatbot is ready for a Gemini API key");
+  }
+}
+
+export class AiRateLimitedError extends Error {
+  status = 429;
+  code = "AI_RATE_LIMITED";
+
+  constructor() {
+    super("Gemini's request rate limit or quota was reached. This will recover automatically.");
   }
 }
