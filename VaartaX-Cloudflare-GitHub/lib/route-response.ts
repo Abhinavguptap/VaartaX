@@ -1,5 +1,5 @@
 import { UnauthorizedError } from "./actor";
-import { AiNotConfiguredError } from "./openai";
+import { AiNotConfiguredError, AiRateLimitedError } from "./openai";
 
 export function routeError(error: unknown) {
   if (error instanceof UnauthorizedError) {
@@ -8,6 +8,10 @@ export function routeError(error: unknown) {
 
   if (error instanceof AiNotConfiguredError) {
     return Response.json({ error: error.message, code: "AI_NOT_CONFIGURED" }, { status: error.status });
+  }
+
+  if (error instanceof AiRateLimitedError) {
+    return Response.json({ error: error.message, code: error.code }, { status: error.status });
   }
 
   const message = error instanceof Error ? error.message : "Unexpected error";
