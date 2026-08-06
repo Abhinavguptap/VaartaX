@@ -6,7 +6,7 @@ import {
   ArrowRight, Bot, CalendarClock, CalendarDays, Check, CheckCircle2, CheckSquare2, ChevronRight,
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
-  ChevronLeft, Hash, Mail,
+  ChevronLeft, Hash, Mail, Sun, Moon,
 } from "lucide-react";
 
 type View = "Overview" | "Meetings" | "Tasks" | "Decisions" | "Settings";
@@ -42,6 +42,14 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
   const [created, setCreated] = useState<{ meeting: Meeting; inviteUrl: string } | null>(null);
   const [toast, setToast] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    if (typeof window === "undefined") return "dark";
+    const saved = window.localStorage.getItem("vaartax-theme");
+    return saved === "light" || saved === "dark" ? saved : window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  });
+
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+  const toggleTheme = () => { const next = theme === "dark" ? "light" : "dark"; setTheme(next); document.documentElement.dataset.theme = next; window.localStorage.setItem("vaartax-theme", next); };
 
   const load = async () => {
     setLoading(true);
@@ -107,7 +115,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <section className="vx-workspace">
         <header className="vx-topbar">
           <div><button className="vx-icon mobile-only" onClick={() => setMobileNav(true)} aria-label="Open navigation"><Menu size={20} /></button><div><small>VaartaX workspace</small><strong>{view}</strong></div></div>
-          <div className="top-actions"><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button><button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
+          <div className="top-actions"><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button><button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
         </header>
 
         <div className="vx-content">
