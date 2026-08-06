@@ -160,6 +160,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const elapsedStart = useRef(0);
   const autoScheduledCount = useRef(0);
   const autoProcessedCount = useRef(0);
+  const aiCooldownUntil = useRef(0);
   const autoTimer = useRef<number | null>(null);
   const autoRunning = useRef(false);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -650,6 +651,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   };
 
   const runAiAutomation = async () => {
+    if (Date.now() < aiCooldownUntil.current) {
+      autoTimer.current = window.setTimeout(() => void runAiAutomation(), aiCooldownUntil.current - Date.now() + 100);
+      return;
+    }
     if (autoRunning.current) {
       autoTimer.current = window.setTimeout(() => void runAiAutomation(), 900);
       return;
@@ -665,6 +670,15 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         if (body.code === "AI_NOT_CONFIGURED") {
           setAiAutomation("needs-key");
           setNotice("AI automation is ready and will start when the Gemini key is configured.");
+          return;
+        }
+        if (body.code === "AI_RATE_LIMITED") {
+          // Don't hammer Gemini again on the very next transcript segment —
+          // quota won't have recovered by then. Back off for a while and
+          // let manual/task-panel entry still work in the meantime.
+          aiCooldownUntil.current = Date.now() + 45_000;
+          setAiAutomation("idle");
+          setNotice("AI task/decision detection hit Gemini's rate limit and will resume automatically in about a minute.");
           return;
         }
         throw new Error(body.error ?? "AI automation failed");
