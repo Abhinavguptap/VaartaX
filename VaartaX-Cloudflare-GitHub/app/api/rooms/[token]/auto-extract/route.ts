@@ -6,7 +6,7 @@ import { sendTaskEmail } from "@/lib/email";
 import { extractMeetingUpdates } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
-const MIN_AUTOMATION_CONFIDENCE = 0.72;
+const MIN_AUTOMATION_CONFIDENCE = 0.78;
 
 export async function POST(_request: Request, context: { params: Promise<{ token: string }> }) {
   try {
@@ -44,11 +44,14 @@ export async function POST(_request: Request, context: { params: Promise<{ token
 
     for (const candidate of extracted.tasks) {
       const title = clean(candidate.title, 300);
-      const assignee = clean(candidate.assignee, 80);
+      const matchedAssignee = resolveAssignee(candidate.assignee, participantRows);
+      const assignee = matchedAssignee?.displayName ?? "";
       const key = normalize(title);
-      if (!title || !assignee || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || taskKeys.has(key)) continue;
+      if (!title || !assignee || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || taskKeys.has(key)) continue;
       taskKeys.add(key);
-      const assigneeEmail = resolveAssigneeEmail(assignee, participantRows);
+      const assigneeEmail = matchedAssignee?.email ?? null;
+      const proposedDeadline = clean(candidate.deadline, 80) || null;
+      const deadline = proposedDeadline && transcript.some((segment) => normalize(segment.content).includes(normalize(proposedDeadline))) ? proposedDeadline : null;
       const taskId = crypto.randomUUID();
       const [task] = await db.insert(tasks).values({
         id: taskId,
@@ -57,7 +60,7 @@ export async function POST(_request: Request, context: { params: Promise<{ token
         title,
         assignee,
         assigneeEmail,
-        deadline: clean(candidate.deadline, 80) || null,
+        deadline,
         priority: "normal",
         status: "open",
         createdByName: "VaartaX AI",
@@ -84,7 +87,7 @@ export async function POST(_request: Request, context: { params: Promise<{ token
       const title = clean(candidate.title, 400);
       const owner = clean(candidate.owner, 80) || "Meeting participants";
       const key = normalize(title);
-      if (!title || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || decisionKeys.has(key)) continue;
+      if (!title || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || decisionKeys.has(key)) continue;
       decisionKeys.add(key);
       const [decision] = await db.insert(decisions).values({
         id: crypto.randomUUID(),
@@ -105,9 +108,25 @@ export async function POST(_request: Request, context: { params: Promise<{ token
   }
 }
 
-function resolveAssigneeEmail(assignee: string, participantRows: Array<typeof participants.$inferSelect>) {
-  const matches = participantRows.filter((participant) => normalize(participant.displayName) === normalize(assignee) && participant.email);
-  return matches.length === 1 ? matches[0].email : null;
+function resolveAssignee(assignee: string, participantRows: Array<typeof participants.$inferSelect>) {
+  const wanted = normalize(assignee);
+  const exact = participantRows.filter((participant) => normalize(participant.displayName) === wanted);
+  if (exact.length === 1) return exact[0];
+  const firstNameMatches = participantRows.filter((participant) => normalize(participant.displayName).split(" ")[0] === wanted);
+  return firstNameMatches.length === 1 ? firstNameMatches[0] : null;
+}
+
+function evidenceSupported(evidence: string, transcript: Array<{ content: string }>) {
+  const normalizedEvidence = normalize(clean(evidence, 500));
+  if (!normalizedEvidence) return false;
+  const evidenceWords = new Set(normalizedEvidence.split(" ").filter((word) => word.length > 2));
+  return transcript.some((segment) => {
+    const normalizedSegment = normalize(segment.content);
+    if (normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment)) return true;
+    const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
+    const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
+    return evidenceWords.size > 0 && overlap / evidenceWords.size >= 0.6;
+  });
 }
 
 function clean(value: unknown, max: number) {
@@ -115,5 +134,5 @@ function clean(value: unknown, max: number) {
 }
 
 function normalize(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
