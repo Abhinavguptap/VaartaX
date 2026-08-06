@@ -17,6 +17,20 @@
   --shadow: 0 28px 80px rgba(0, 0, 0, .38);
 }
 
+:root[data-theme="light"] {
+  --bg: #f5f3fb;
+  --bg-soft: #ebe7f5;
+  --panel: rgba(255,255,255,.82);
+  --panel-strong: rgba(255,255,255,.97);
+  --panel-light: rgba(42,28,72,.055);
+  --line: rgba(52,35,82,.14);
+  --line-strong: rgba(52,35,82,.24);
+  --text: #21182f;
+  --muted: #71677f;
+  --shadow: 0 24px 70px rgba(45,32,70,.15);
+  color-scheme: light;
+}
+
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
 body { font-family: var(--font-geist-sans), Inter, system-ui, sans-serif; }
@@ -153,7 +167,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .room-loading { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: #b39edf; background: var(--bg); }.room-loading p { color: #83798f; }.room-loading.error h1 { margin: 8px 0 0; }
 
 /* Live room */
-.meeting-shell { height: 100vh; overflow: hidden; background: #07050e; }
+.meeting-shell { height: 100vh; overflow: hidden; background: var(--bg); }
 .meeting-header { height: 64px; padding: 0 17px; border-bottom: 1px solid rgba(255,255,255,.075); display: flex; align-items: center; justify-content: space-between; background: rgba(14,10,24,.96); }.meeting-header > div { display: flex; align-items: center; gap: 10px; }.meeting-header > div:first-child > div { display: flex; align-items: center; gap: 10px; }.meeting-header > div:first-child span { color: #ff8e83; font-size: 9px; letter-spacing: .12em; font-weight: 800; display: inline-flex; align-items: center; gap: 5px; }.meeting-header strong { font-size: 13px; }.meeting-header code { font-size: 9px; color: #80768c; border: 1px solid var(--line); padding: 5px 7px; border-radius: 7px; }.participant-count {
   min-height: 35px;
   display: inline-flex;
@@ -443,3 +457,40 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .media-icon.remove-participant { color:#ff91a4; border-color:rgba(255,94,121,.22); background:rgba(255,70,100,.07); }
 .media-icon.remove-participant:hover { color:#fff; background:rgba(224,55,85,.72); }
 @media (max-width:720px) { .pin-view-controls input { width:58px; } .host-all-controls { grid-template-columns:repeat(2,1fr); } }
+
+/* Current meeting experience: theme, entry policy, cursor resizing, search and polls */
+.theme-toggle { width:36px; height:36px; flex:0 0 auto; display:grid; place-items:center; border:1px solid var(--line); border-radius:11px; color:var(--text); background:var(--panel-light); cursor:pointer; }
+.theme-toggle:hover { border-color:var(--line-strong); background:rgba(156,124,255,.12); }
+.join-theme-toggle { position:fixed; right:22px; top:22px; z-index:10; }
+.entry-policy { margin:0 0 15px; padding:13px; border:1px solid var(--line); border-radius:14px; background:var(--panel-light); }
+.entry-policy legend { display:flex; align-items:center; gap:6px; padding:0 6px; color:var(--text); font-size:11px; font-weight:750; }
+.entry-policy > p { margin:0 0 11px; color:var(--muted); font-size:9px; }
+.entry-policy label { grid-template-columns:92px 1fr; align-items:center; margin-bottom:8px; }
+.entry-policy select { width:100%; min-height:38px; border:1px solid var(--line); border-radius:9px; padding:0 9px; color:var(--text); background:var(--bg-soft); }
+.entry-policy > small { display:block; color:var(--muted); font-size:8px; line-height:1.45; }
+.resizable-pinned { position:relative; flex:0 0 auto; align-self:center; justify-self:center; min-width:45%; min-height:38%; max-width:100%; max-height:88%; transition:none; }
+.resizable-pinned .video-tile video,.video-tile.shared-content video { object-fit:contain; }
+.resize-handle { position:absolute; z-index:12; border:0; padding:0; background:transparent; touch-action:none; }
+.resize-n,.resize-s { left:14px; right:14px; height:10px; cursor:ns-resize; }
+.resize-n { top:-5px; }.resize-s { bottom:-5px; }
+.resize-e,.resize-w { top:14px; bottom:14px; width:10px; cursor:ew-resize; }
+.resize-e { right:-5px; }.resize-w { left:-5px; }
+.resize-ne,.resize-nw,.resize-se,.resize-sw { width:18px; height:18px; border:2px solid rgba(198,176,255,.9); background:rgba(8,6,15,.82); border-radius:5px; }
+.resize-ne { right:-7px; top:-7px; cursor:nesw-resize; }.resize-nw { left:-7px; top:-7px; cursor:nwse-resize; }.resize-se { right:-7px; bottom:-7px; cursor:nwse-resize; }.resize-sw { left:-7px; bottom:-7px; cursor:nesw-resize; }
+.transcript-search { margin:10px 12px 0; min-height:40px; display:flex; align-items:center; gap:8px; padding:0 10px; border:1px solid var(--line); border-radius:11px; color:var(--muted); background:var(--panel-light); }
+.transcript-search input { flex:1; min-width:0; border:0; outline:0; color:var(--text); background:transparent; font-size:10px; }
+.transcript-search button { width:26px; height:26px; display:grid; place-items:center; border:0; border-radius:7px; color:var(--muted); background:transparent; cursor:pointer; }
+.poll-trigger { min-height:32px; padding:0 9px; display:inline-flex; align-items:center; gap:5px; border:1px solid var(--line); border-radius:9px; color:var(--text); background:var(--panel-light); cursor:pointer; font-size:9px; }
+.poll-trigger.active { color:var(--purple-bright); border-color:rgba(156,124,255,.45); }
+.poll-builder { display:grid; gap:7px; padding:11px 12px; border-bottom:1px solid var(--line); background:var(--panel-light); }
+.poll-builder input { width:100%; min-height:36px; padding:0 10px; border:1px solid var(--line); border-radius:9px; color:var(--text); background:var(--bg); font-size:9px; }
+.poll-builder > div { display:flex; justify-content:space-between; gap:8px; }.poll-builder > div > button:first-child { border:0; color:var(--purple-bright); background:transparent; display:flex; align-items:center; gap:4px; cursor:pointer; font-size:9px; }
+.chat-poll { width:100%; max-width:100% !important; padding:11px; border:1px solid rgba(156,124,255,.24); border-radius:13px; background:rgba(156,124,255,.07); }
+.poll-heading { display:flex; gap:8px; align-items:flex-start; margin-bottom:9px; }.poll-heading > span { width:28px; height:28px; display:grid; place-items:center; flex:0 0 auto; border-radius:8px; color:var(--purple-bright); background:rgba(156,124,255,.12); }.poll-heading strong,.poll-heading small { display:block; }.poll-heading strong { font-size:10px; }.poll-heading small { margin-top:3px; color:var(--muted); font-size:8px; }
+.poll-options { display:grid; gap:6px; }.poll-options button { min-height:36px; position:relative; overflow:hidden; display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px; padding:0 10px; border:1px solid var(--line); border-radius:9px; color:var(--text); background:var(--panel-light); cursor:pointer; text-align:left; }.poll-options button > span { position:absolute; inset:0 auto 0 0; background:rgba(156,124,255,.16); transition:width .2s ease; }.poll-options button strong,.poll-options button em { position:relative; z-index:1; font-size:9px; }.poll-options button em { color:var(--muted); font-style:normal; }.poll-options button.selected { border-color:var(--purple); }
+:root[data-theme="light"] .vx-shell,:root[data-theme="light"] .video-stage,:root[data-theme="light"] .join-shell { background:radial-gradient(circle at 55% 35%,rgba(143,103,225,.08),transparent 38%),var(--bg); }
+:root[data-theme="light"] .vx-sidebar,:root[data-theme="light"] .vx-topbar,:root[data-theme="light"] .meeting-header { background:rgba(250,248,255,.92); border-color:var(--line); }
+:root[data-theme="light"] .vx-panel,:root[data-theme="light"] .join-card,:root[data-theme="light"] .live-panel,:root[data-theme="light"] .host-controls-popover { color:var(--text); background:linear-gradient(155deg,rgba(255,255,255,.98),rgba(243,239,251,.96)); box-shadow:var(--shadow); }
+:root[data-theme="light"] .btn-glass,:root[data-theme="light"] .vx-icon,:root[data-theme="light"] .call-controls button { background:rgba(45,28,77,.055); }
+:root[data-theme="light"] .video-tile,:root[data-theme="light"] .waiting-tile { border-color:rgba(45,28,77,.14); }
+@media (max-width:720px) { .resizable-pinned { min-width:55%; min-height:34%; }.entry-policy label { grid-template-columns:1fr; } }
