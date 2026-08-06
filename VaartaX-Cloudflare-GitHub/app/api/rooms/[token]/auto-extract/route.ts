@@ -120,8 +120,9 @@ function evidenceSupported(evidence: string, transcript: Array<{ content: string
   const normalizedEvidence = normalize(clean(evidence, 500));
   if (!normalizedEvidence) return false;
   const evidenceWords = new Set(normalizedEvidence.split(" ").filter((word) => word.length > 2));
-  return transcript.some((segment) => {
-    const normalizedSegment = normalize(segment.content);
+  const evidenceWindows = transcript.flatMap((_, index) => [1, 2, 3].map((size) => transcript.slice(index, index + size).map((segment) => segment.content).join(" ")));
+  return evidenceWindows.some((content) => {
+    const normalizedSegment = normalize(content);
     if (normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment)) return true;
     const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
     const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
