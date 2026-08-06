@@ -24,6 +24,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
     const canReceiveSignals = Boolean(signalParticipant && await secretMatches(participantSecret, signalParticipant.sessionSecretHash));
     const signalSince = url.searchParams.get("signalSince") ?? "1970-01-01T00:00:00.000Z";
     const activeSince = new Date(Date.now() - 35_000).toISOString();
+    const entryPolicy = await latestEntryPolicy(meeting.id);
 
     const [
       participantRows,
@@ -71,6 +72,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail }))
         : [],
       admissionStatus: participantId ? participantRows.find((row) => row.id === participantId)?.admissionStatus ?? null : null,
+      entryPolicy,
       transcript: transcriptRows,
       tasks: taskRows.map(({ ownerEmail, ...task }) => { void ownerEmail; return task; }),
       decisions: decisionRows.map(({ ownerEmail, ...decision }) => { void ownerEmail; return decision; }),
@@ -99,6 +101,14 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     const db = getDb();
     const now = new Date().toISOString();
 
+    if (action === "set_entry_policy") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can set entry controls" }, { status: 403 });
+      const entryPolicy = sanitizeEntryPolicy(payload.entryPolicy);
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: "meeting_host", toParticipantId: "room_entry_policy", signalType: "host_entry_policy", payload: JSON.stringify(entryPolicy), createdAt: now });
+      return Response.json({ ok: true, entryPolicy });
+    }
+
     if (action === "cancel_scheduled") {
       const actor = await getActor();
       if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can cancel this meeting" }, { status: 403 });
@@ -115,15 +125,20 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       if (meeting.status === "ended") return Response.json({ error: "This meeting has ended" }, { status: 410 });
       if (meeting.status === "scheduled" && meeting.scheduledAt && new Date(meeting.scheduledAt).getTime() > Date.now()) return Response.json({ error: "This meeting has not started yet" }, { status: 423 });
       const actor = await getActor();
+      const entryPolicy = await latestEntryPolicy(meeting.id);
+      const requestedMicOn = payload.micOn !== false;
+      const requestedCameraOn = payload.cameraOn !== false;
+      const effectiveMicOn = actor?.email === meeting.ownerEmail ? requestedMicOn : entryPolicy.microphone === "off" ? false : requestedMicOn;
+      const effectiveCameraOn = actor?.email === meeting.ownerEmail ? requestedCameraOn : entryPolicy.camera === "off" ? false : requestedCameraOn;
       const inserted = await db.insert(participants).values({
         id: participantId,
         meetingId: meeting.id,
         displayName,
         email: actor?.email ?? null,
         sessionSecretHash: await hashSecret(participantSecret),
-        translationConsent: payload.translationConsent === true,
-        micOn: payload.micOn !== false,
-        cameraOn: payload.cameraOn !== false,
+        translationConsent: false,
+        micOn: effectiveMicOn,
+        cameraOn: effectiveCameraOn,
         admissionStatus: actor?.email === meeting.ownerEmail ? "admitted" : "pending",
         lastSeenAt: now,
       }).onConflictDoNothing().returning({ id: participants.id });
@@ -131,7 +146,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       if (meeting.status === "scheduled") {
         await db.update(meetings).set({ status: "live", startedAt: now, updatedAt: now }).where(eq(meetings.id, meeting.id));
       }
-      return Response.json({ ok: true, admissionStatus: actor?.email === meeting.ownerEmail ? "admitted" : "pending" });
+      return Response.json({ ok: true, admissionStatus: actor?.email === meeting.ownerEmail ? "admitted" : "pending", micOn: effectiveMicOn, cameraOn: effectiveCameraOn, requestMicOn: actor?.email !== meeting.ownerEmail && entryPolicy.microphone === "request_on", requestCameraOn: actor?.email !== meeting.ownerEmail && entryPolicy.camera === "request_on" });
     }
 
     const participantId = safeId(payload.participantId);
@@ -349,6 +364,21 @@ async function findMeeting(token: string) {
 
 async function latestScreenShareClaim(meetingId: string) {
   return (await getDb().select({ signalType: meetingSignals.signalType, fromParticipantId: meetingSignals.fromParticipantId }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meetingId), inArray(meetingSignals.signalType, ["screen_share_claim", "screen_share_release"]))).orderBy(desc(meetingSignals.createdAt)).limit(1))[0] ?? null;
+}
+
+type EntryMediaSetting = "participant" | "off" | "request_on";
+type EntryPolicy = { microphone: EntryMediaSetting; camera: EntryMediaSetting };
+
+async function latestEntryPolicy(meetingId: string): Promise<EntryPolicy> {
+  const [row] = await getDb().select({ payload: meetingSignals.payload }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meetingId), eq(meetingSignals.signalType, "host_entry_policy"))).orderBy(desc(meetingSignals.createdAt)).limit(1);
+  if (!row) return { microphone: "participant", camera: "participant" };
+  try { return sanitizeEntryPolicy(JSON.parse(row.payload)); } catch { return { microphone: "participant", camera: "participant" }; }
+}
+
+function sanitizeEntryPolicy(value: unknown): EntryPolicy {
+  const input = value as Partial<EntryPolicy> | null;
+  const allowed: EntryMediaSetting[] = ["participant", "off", "request_on"];
+  return { microphone: allowed.includes(input?.microphone as EntryMediaSetting) ? input!.microphone! : "participant", camera: allowed.includes(input?.camera as EntryMediaSetting) ? input!.camera! : "participant" };
 }
 
 function publicMeeting(meeting: typeof meetings.$inferSelect) {
