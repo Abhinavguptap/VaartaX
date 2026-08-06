@@ -1,4 +1,4 @@
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { decisions, liveChatMessages, meetingSignals, meetings, participants, tasks, transcriptSegments, whiteboardStates } from "@/db/schema";
 import { getActor } from "@/lib/actor";
@@ -162,6 +162,10 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     }
 
     if (action === "leave") {
+      const currentClaim = await latestScreenShareClaim(meeting.id);
+      if (currentClaim?.signalType === "screen_share_claim" && currentClaim.fromParticipantId === participant.id) {
+        await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_screen_share", signalType: "screen_share_release", payload: "{}", createdAt: now });
+      }
       await db.delete(participants).where(and(eq(participants.id, participant.id), eq(participants.meetingId, meeting.id)));
       return Response.json({ ok: true });
     }
@@ -173,11 +177,34 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       return Response.json({ ok: true, endedAt: now });
     }
 
+    if (action === "screen_share_claim") {
+      const currentClaim = await latestScreenShareClaim(meeting.id);
+      if (currentClaim?.signalType === "screen_share_claim" && currentClaim.fromParticipantId !== participant.id) {
+        const activeSince = new Date(Date.now() - 35_000).toISOString();
+        const [activeSharer] = await db.select({ displayName: participants.displayName }).from(participants).where(and(eq(participants.id, currentClaim.fromParticipantId), eq(participants.meetingId, meeting.id), eq(participants.admissionStatus, "admitted"), gt(participants.lastSeenAt, activeSince))).limit(1);
+        if (activeSharer) return Response.json({ error: `${activeSharer.displayName} is already sharing. Only one screen can be shared at a time.`, sharerName: activeSharer.displayName }, { status: 409 });
+      }
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_screen_share", signalType: "screen_share_claim", payload: "{}", createdAt: now });
+      return Response.json({ ok: true });
+    }
+
+    if (action === "screen_share_release") {
+      const currentClaim = await latestScreenShareClaim(meeting.id);
+      if (currentClaim?.signalType === "screen_share_claim" && currentClaim.fromParticipantId === participant.id) {
+        await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_screen_share", signalType: "screen_share_release", payload: "{}", createdAt: now });
+      }
+      return Response.json({ ok: true });
+    }
+
     if (action === "signal") {
       const toParticipantId = safeId(payload.toParticipantId);
       const signalType = typeof payload.signalType === "string" && ["offer", "answer", "candidate", "screen_share_started", "screen_share_stopped"].includes(payload.signalType) ? payload.signalType : "";
       const signalPayload = typeof payload.payload === "string" ? payload.payload.slice(0, 80_000) : "";
       if (!toParticipantId || !signalType || !signalPayload) return Response.json({ error: "Invalid meeting signal" }, { status: 400 });
+      if (signalType === "screen_share_started") {
+        const currentClaim = await latestScreenShareClaim(meeting.id);
+        if (currentClaim?.signalType !== "screen_share_claim" || currentClaim.fromParticipantId !== participant.id) return Response.json({ error: "Another participant owns the active screen share" }, { status: 409 });
+      }
       await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId, signalType, payload: signalPayload, createdAt: now });
       return Response.json({ ok: true });
     }
@@ -190,19 +217,35 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     if (action === "host_media_control") {
       const actor = await getActor();
       if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can control participant media" }, { status: 403 });
-      const command = typeof payload.command === "string" && ["mute", "camera_off", "request_unmute"].includes(payload.command) ? payload.command : "";
+      const command = typeof payload.command === "string" && ["mute", "camera_off", "request_unmute", "request_camera_on"].includes(payload.command) ? payload.command : "";
       const target = payload.target === "all" ? "all" : safeId(payload.target);
       if (!command || !target) return Response.json({ error: "Invalid host media control" }, { status: 400 });
       const activeSince = new Date(Date.now() - 35_000).toISOString();
       const activeParticipants = await db.select({ id: participants.id }).from(participants).where(and(eq(participants.meetingId, meeting.id), gt(participants.lastSeenAt, activeSince)));
       const targetIds = activeParticipants.map((row) => row.id).filter((id) => id !== participant.id && (target === "all" || id === target));
       if (!targetIds.length) return Response.json({ error: "No active participant matched this control" }, { status: 404 });
-      const signalType = command === "mute" ? "host_mute" : command === "camera_off" ? "host_camera_off" : "host_unmute_request";
+      const signalType = command === "mute" ? "host_mute" : command === "camera_off" ? "host_camera_off" : command === "request_camera_on" ? "host_camera_on_request" : "host_unmute_request";
       await db.insert(meetingSignals).values(targetIds.map((toParticipantId, index) => ({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId, signalType, payload: "{}", createdAt: new Date(Date.now() + index).toISOString() })));
       if (command === "mute" || command === "camera_off") {
         await Promise.all(targetIds.map((id) => db.update(participants).set(command === "mute" ? { micOn: false } : { cameraOn: false }).where(eq(participants.id, id))));
       }
       return Response.json({ ok: true, affected: targetIds.length });
+    }
+
+    if (action === "remove_participant") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can remove participants" }, { status: 403 });
+      const targetId = safeId(payload.targetParticipantId);
+      if (!targetId || targetId === participant.id) return Response.json({ error: "Choose another active participant" }, { status: 400 });
+      const [target] = await db.select({ id: participants.id }).from(participants).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id))).limit(1);
+      if (!target) return Response.json({ error: "Participant is no longer in this meeting" }, { status: 404 });
+      await db.update(participants).set({ admissionStatus: "removed", micOn: false, cameraOn: false, lastSeenAt: now }).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id)));
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: targetId, signalType: "host_removed", payload: "{}", createdAt: now });
+      const currentClaim = await latestScreenShareClaim(meeting.id);
+      if (currentClaim?.signalType === "screen_share_claim" && currentClaim.fromParticipantId === targetId) {
+        await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: targetId, toParticipantId: "room_screen_share", signalType: "screen_share_release", payload: "{}", createdAt: new Date(Date.now() + 1).toISOString() });
+      }
+      return Response.json({ ok: true });
     }
 
     if (action === "transcript") {
@@ -302,6 +345,10 @@ async function findMeeting(token: string) {
   const safeToken = token.trim().slice(0, 80);
   if (!/^[A-Za-z0-9_-]{24,80}$/.test(safeToken)) return null;
   return (await getDb().select().from(meetings).where(eq(meetings.inviteToken, safeToken)).limit(1))[0] ?? null;
+}
+
+async function latestScreenShareClaim(meetingId: string) {
+  return (await getDb().select({ signalType: meetingSignals.signalType, fromParticipantId: meetingSignals.fromParticipantId }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meetingId), inArray(meetingSignals.signalType, ["screen_share_claim", "screen_share_release"]))).orderBy(desc(meetingSignals.createdAt)).limit(1))[0] ?? null;
 }
 
 function publicMeeting(meeting: typeof meetings.$inferSelect) {
