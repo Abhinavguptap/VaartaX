@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "VaartaX Meeting Companion",
+  "version": "0.1.0",
+  "description": "Open VaartaX alongside Microsoft Teams, Google Meet, Zoom, and Webex.",
+  "permissions": ["tabs"],
+  "host_permissions": [
+    "https://meet.google.com/*",
+    "https://teams.microsoft.com/*",
+    "https://*.zoom.us/*",
+    "https://*.webex.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://teams.microsoft.com/*",
+        "https://*.zoom.us/*",
+        "https://*.webex.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
