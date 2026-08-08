@@ -6,7 +6,7 @@ import {
   ArrowRight, Bot, CalendarClock, CalendarDays, Check, CheckCircle2, CheckSquare2, ChevronRight,
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
-  ChevronLeft, Hash, Mail, Sun, Moon,
+  ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink,
 } from "lucide-react";
 
 type View = "Overview" | "Meetings" | "Tasks" | "Decisions" | "Settings";
@@ -42,6 +42,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
   const [created, setCreated] = useState<{ meeting: Meeting; inviteUrl: string } | null>(null);
   const [toast, setToast] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [profileVersion, setProfileVersion] = useState(0);
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     if (typeof window === "undefined") return "dark";
     const saved = window.localStorage.getItem("vaartax-theme");
@@ -105,7 +106,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
           {nav.map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
         </nav>
         <div className="vx-profile">
-          <span className="profile-initials">{initials(data.actor.displayName)}</span>
+          <ProfileAvatar key={profileVersion} name={data.actor.displayName} version={profileVersion} />
           <div><strong>{data.actor.displayName}</strong><small>{data.actor.email}</small></div>
           {signOutPath ? <a href={signOutPath} aria-label="Sign out"><LogOut size={17} /></a> : null}
         </div>
@@ -141,7 +142,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
             <TasksView tasks={data.tasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
           ) : view === "Decisions" ? (
             <DecisionsView decisions={data.decisions} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : <SettingsView user={data.actor} signOutPath={signOutPath} />}
+          ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
         </div>
       </section>
 
@@ -205,8 +206,25 @@ function DecisionsView({ decisions, meetingName, emptyAction }: { decisions: Dec
   return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Decision record</span><h1>Decisions</h1><p>A clean log of decisions entered during your meetings.</p></div></section>{decisions.length ? <div className="decision-list">{decisions.map((decision) => <article className="decision-row vx-panel" key={decision.id}><span><Gavel size={19} /></span><div><small>{meetingName.get(decision.meetingId) ?? "Meeting"}</small><h2>{decision.title}</h2><p>Recorded by {decision.decisionOwner} · {formatDate(decision.createdAt)}</p></div></article>)}</div> : <section className="vx-panel"><Empty icon={Gavel} title="No decisions recorded" text="Participants can log decisions live in a meeting room." action="Start a meeting" onAction={emptyAction} /></section>}</div>;
 }
 
-function SettingsView({ user, signOutPath }: { user: User; signOutPath: string | null }) {
-  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Account & security</span><h1>Settings</h1><p>Identity and data controls for your VaartaX account.</p></div></section><div className="settings-grid"><section className="vx-panel settings-card"><div className="setting-icon"><UserRound size={21} /></div><div><small>Signed-in account</small><h2>{user.displayName}</h2><p>{user.email}</p></div>{signOutPath ? <a className="btn btn-glass" href={signOutPath}>Sign out</a> : null}</section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Private application storage</small><h2>Account-scoped records</h2><p>Meeting records and AI outputs are kept in the private database. Recording files use private object storage with non-identifying paths.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Live-room protection</small><h2>Signed participant sessions</h2><p>Invite links are high-entropy and each joined participant receives a separate secret session credential for meeting controls.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><Bot size={21} /></div><div><small>AI processing disclosure</small><h2>Gemini processing</h2><p>Recordings and meeting context are sent to Gemini only when AI features run. Live voice audio is streamed directly to Gemini only for speakers who opt in and while a listener enables translation.</p></div></section></div></div>;
+function SettingsView({ user, signOutPath, onProfileChanged }: { user: User; signOutPath: string | null; onProfileChanged: () => void }) {
+  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Account & security</span><h1>Settings</h1><p>Identity, integrations, and data controls for your VaartaX account.</p></div></section><div className="settings-grid"><ProfilePictureSettings user={user} onChanged={onProfileChanged} /><section className="vx-panel settings-card"><div className="setting-icon"><UserRound size={21} /></div><div><small>Signed-in account</small><h2>{user.displayName}</h2><p>{user.email}</p></div>{signOutPath ? <a className="btn btn-glass" href={signOutPath}>Sign out</a> : null}</section><section className="vx-panel integration-card"><div className="setting-icon"><Puzzle size={21} /></div><div><small>Plugin and app integrations</small><h2>Use VaartaX with your existing meeting platform</h2><p>Import recordings from Microsoft Teams, Google Meet, Zoom, Webex, or any other platform now. Live in-meeting plugins require provider OAuth credentials and marketplace approval.</p><div className="integration-platforms"><span>Microsoft Teams</span><span>Google Meet</span><span>Zoom</span><span>Other apps</span></div></div><a className="btn btn-glass" href="#integration-roadmap" onClick={(event) => { event.preventDefault(); window.alert("The VaartaX integration layer is ready for provider registration. Next: create Microsoft, Google, and Zoom developer apps, add OAuth credentials, then submit each plugin for marketplace review."); }}><ExternalLink size={15} /> Integration requirements</a></section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Private application storage</small><h2>Account-scoped records</h2><p>Meeting records and AI outputs are kept in the private database. Recording files use private object storage with non-identifying paths.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Live-room protection</small><h2>Signed participant sessions</h2><p>Invite links are high-entropy and each joined participant receives a separate secret session credential for meeting controls.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><Bot size={21} /></div><div><small>AI processing disclosure</small><h2>Gemini processing</h2><p>Recordings and meeting context are sent to Gemini only when AI features run. Live translation sends meeting audio only while a listener enables it.</p></div></section></div></div>;
+}
+
+function ProfileAvatar({ name, version = 0 }: { name: string; version?: number }) {
+  const [failed, setFailed] = useState(false);
+  return <span className="profile-initials profile-avatar">{!failed ? <img src={`/api/profile-picture?v=${version}`} alt={`${name} profile`} onError={() => setFailed(true)} /> : initials(name)}</span>;
+}
+
+function ProfilePictureSettings({ user, onChanged }: { user: User; onChanged: () => void }) {
+  const [version, setVersion] = useState(0); const [saving, setSaving] = useState(false); const [message, setMessage] = useState("");
+  const upload = async (file: File | null) => {
+    if (!file) return; setSaving(true); setMessage("");
+    try { const form = new FormData(); form.append("picture", file); const response = await fetch("/api/profile-picture", { method: "POST", body: form }); const body = await response.json() as { error?: string }; if (!response.ok) throw new Error(body.error ?? "Upload failed"); setVersion((value) => value + 1); onChanged(); setMessage("Profile picture updated."); }
+    catch (cause) { setMessage(cause instanceof Error ? cause.message : "Profile picture could not be uploaded."); }
+    finally { setSaving(false); }
+  };
+  const remove = async () => { setSaving(true); await fetch("/api/profile-picture", { method: "DELETE" }); setVersion((value) => value + 1); onChanged(); setMessage("Profile picture removed."); setSaving(false); };
+  return <section className="vx-panel settings-card profile-picture-card"><ProfileAvatar key={version} name={user.displayName} version={version} /><div><small>Profile picture</small><h2>{user.displayName}</h2><p>JPG, PNG, or WebP · maximum 5 MB</p>{message ? <em>{message}</em> : null}</div><div className="profile-picture-actions"><label className="btn btn-primary compact"><ImageUp size={15} /> {saving ? "Saving…" : "Upload picture"}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={saving} onChange={(event) => void upload(event.target.files?.[0] ?? null)} /></label><button className="btn btn-glass compact" disabled={saving} onClick={() => void remove()}>Remove</button></div></section>;
 }
 
 function TaskList({ tasks, onToggle, meetingName }: { tasks: Task[]; onToggle: (task: Task) => void; meetingName: Map<string, string> }) {
