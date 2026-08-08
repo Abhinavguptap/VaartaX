@@ -32,6 +32,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       taskRows,
       decisionRows,
       signalRows,
+      handSignalRows,
       chatRows,
       whiteboardRow,
       actor,
@@ -56,10 +57,14 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       canReceiveSignals
         ? db.select().from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), eq(meetingSignals.toParticipantId, participantId), gt(meetingSignals.createdAt, signalSince))).orderBy(asc(meetingSignals.createdAt)).limit(200)
         : Promise.resolve([]),
+      db.select({ fromParticipantId: meetingSignals.fromParticipantId, signalType: meetingSignals.signalType }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), inArray(meetingSignals.signalType, ["raise_hand", "lower_hand"]))).orderBy(desc(meetingSignals.createdAt)).limit(500),
       db.select().from(liveChatMessages).where(eq(liveChatMessages.meetingId, meeting.id)).orderBy(asc(liveChatMessages.createdAt)).limit(250),
       db.select().from(whiteboardStates).where(eq(whiteboardStates.meetingId, meeting.id)).limit(1),
       getActor(),
     ]);
+
+    const raisedHands = new Map<string, boolean>();
+    handSignalRows.reverse().forEach((signal) => raisedHands.set(signal.fromParticipantId, signal.signalType === "raise_hand"));
 
     return Response.json({
       meeting: publicMeeting(meeting),
@@ -67,9 +72,10 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         ...participant,
         admissionStatus,
         isHost: email === meeting.ownerEmail,
+        handRaised: raisedHands.get(participant.id) === true,
       })),
       waitingParticipants: actor?.email === meeting.ownerEmail
-        ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail }))
+        ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail, handRaised: false }))
         : [],
       admissionStatus: participantId ? participantRows.find((row) => row.id === participantId)?.admissionStatus ?? null : null,
       entryPolicy,
@@ -226,6 +232,26 @@ export async function POST(request: Request, context: { params: Promise<{ token:
 
     if (action === "media_state") {
       await db.update(participants).set({ micOn: payload.micOn !== false, cameraOn: payload.cameraOn !== false, lastSeenAt: now }).where(and(eq(participants.id, participant.id), eq(participants.meetingId, meeting.id)));
+      return Response.json({ ok: true });
+    }
+
+    if (action === "set_hand_raised") {
+      const raised = payload.raised === true;
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_hands", signalType: raised ? "raise_hand" : "lower_hand", payload: "{}", createdAt: now });
+      return Response.json({ ok: true, raised });
+    }
+
+    if (action === "host_allow_talk") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can allow a participant to speak" }, { status: 403 });
+      const targetId = safeId(payload.targetParticipantId);
+      if (!targetId || targetId === participant.id) return Response.json({ error: "Choose a participant who raised a hand" }, { status: 400 });
+      const [target] = await db.select({ id: participants.id }).from(participants).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id), eq(participants.admissionStatus, "admitted"))).limit(1);
+      if (!target) return Response.json({ error: "Participant is no longer active" }, { status: 404 });
+      await db.insert(meetingSignals).values([
+        { id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: targetId, toParticipantId: "room_hands", signalType: "lower_hand", payload: "{}", createdAt: now },
+        { id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: targetId, signalType: "host_unmute_request", payload: "{}", createdAt: new Date(Date.now() + 1).toISOString() },
+      ]);
       return Response.json({ ok: true });
     }
 
