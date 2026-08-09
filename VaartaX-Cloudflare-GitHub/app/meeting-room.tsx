@@ -11,7 +11,7 @@ import {
   UserRound, Users, Video, Volume2, Circle, Square, MonitorUp,
   MessageCircle, PenLine, Trash2, X,
   SlidersHorizontal, UserCog, Languages, PanelRightClose, PanelRightOpen,
-  Search, BarChart3, Sun, Moon, Hand,
+  Search, BarChart3, Sun, Moon, Hand, Coffee, Gamepad2, LogOut,
 } from "lucide-react";
 
 type Meeting = { id: string; title: string; roomCode: string; status: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null };
@@ -23,6 +23,7 @@ type Participant = {
   micOn: boolean;
   cameraOn: boolean;
   handRaised: boolean;
+  away: boolean;
   isHost: boolean;
   admissionStatus?: "pending" | "admitted";
 };
@@ -118,6 +119,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [mediaRequest, setMediaRequest] = useState<"mic" | "camera" | null>(null);
   const [joining, setJoining] = useState(false);
+  const [endDialogOpen, setEndDialogOpen] = useState(false);
+  const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
   const [entryPolicy, setEntryPolicy] = useState<EntryPolicy>({ microphone: "participant", camera: "participant" });
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     if (typeof window === "undefined") return "dark";
@@ -196,6 +199,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const remoteScreenIds = useRef(new Map<string, string>());
   const remoteMediaTracks = useRef(new Map<string, Map<string, MediaStreamTrack>>());
   const connectingSoundTimer = useRef<number | null>(null);
+  const connectingStartedAt = useRef(0);
   const endedSoundPlayed = useRef(false);
   const translationSession = useRef<Session | null>(null);
   const translationGeneration = useRef(0);
@@ -265,8 +269,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const startConnectingSound = () => {
     if (connectingSoundTimer.current) window.clearInterval(connectingSoundTimer.current);
-    void playTone([440, 554]);
-    connectingSoundTimer.current = window.setInterval(() => void playTone([440, 554]), 1250);
+    connectingStartedAt.current = performance.now();
+    void playTone([392, 494, 587, 659], 0.92);
+    connectingSoundTimer.current = window.setInterval(() => void playTone([392, 494, 587, 659], 0.92), 1450);
   };
 
   const stopConnectingSound = () => {
@@ -838,6 +843,56 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     void localVideo.current.play().catch(() => undefined);
   }, [joined, cameraOn, pinnedTile, screenSharing, remoteScreenStreams]);
 
+  // Detect real speech energy from each live audio track. A manual pin still
+  // wins; this signal only controls the automatic meeting stage.
+  const audioPresenceKey = room?.participants.map((person) => `${person.id}:${Number(person.micOn)}:${Number(person.away)}`).join("|") ?? "";
+  useEffect(() => {
+    if (!joined || !room) return;
+    const AudioContextClass = window.AudioContext;
+    if (!AudioContextClass) return;
+    const context = new AudioContextClass({ latencyHint: "interactive" });
+    const meters: Array<{ id: string; analyser: AnalyserNode; data: Uint8Array<ArrayBuffer> }> = [];
+    const attach = (id: string, stream: MediaStream | null) => {
+      if (!stream?.getAudioTracks().some((track) => track.readyState === "live")) return;
+      try {
+        const source = context.createMediaStreamSource(stream);
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.72;
+        source.connect(analyser);
+        meters.push({ id, analyser, data: new Uint8Array(analyser.fftSize) });
+      } catch { /* A browser can reject a track while it is being replaced. */ }
+    };
+    attach(currentParticipantId, localStream.current);
+    Object.entries(remoteStreams).forEach(([id, stream]) => attach(id, stream));
+    let lastVoiceAt = 0;
+    let lastSpeaker: string | null = null;
+    const sample = () => {
+      let loudest: { id: string; level: number } | null = null;
+      for (const meter of meters) {
+        const person = room.participants.find((candidate) => candidate.id === meter.id);
+        if (!person?.micOn || person.away) continue;
+        meter.analyser.getByteTimeDomainData(meter.data);
+        let energy = 0;
+        for (const value of meter.data) { const normalized = (value - 128) / 128; energy += normalized * normalized; }
+        const level = Math.sqrt(energy / meter.data.length);
+        if (!loudest || level > loudest.level) loudest = { id: meter.id, level };
+      }
+      if (loudest && loudest.level > 0.035) {
+        lastSpeaker = loudest.id;
+        lastVoiceAt = performance.now();
+        setActiveSpeakerId(loudest.id);
+      } else if (performance.now() - lastVoiceAt > 1500 && lastSpeaker) {
+        lastSpeaker = null;
+        setActiveSpeakerId(null);
+      }
+    };
+    void context.resume().catch(() => undefined);
+    const timer = window.setInterval(sample, 180);
+    return () => { window.clearInterval(timer); void context.close().catch(() => undefined); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joined, currentParticipantId, remoteStreams, audioPresenceKey]);
+
   useEffect(() => {
     if (!screenSharing || !localScreenVideo.current || !screenStream.current) return;
     localScreenVideo.current.srcObject = screenStream.current;
@@ -893,6 +948,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       else if (joinResult.requestCameraOn && !joinResult.cameraOn) setMediaRequest("camera");
       setWaitingForAdmission(joinResult.admissionStatus === "pending");
       elapsedStart.current = Date.now();
+      const remaining = Math.max(0, 3900 - (performance.now() - connectingStartedAt.current));
+      if (remaining) await new Promise((resolve) => window.setTimeout(resolve, remaining));
       stopConnectingSound(); setJoined(true);
       if (joinResult.admissionStatus === "admitted") window.setTimeout(() => startListening(), 250);
     } catch (cause) { stopConnectingSound(); setError(cause instanceof Error ? cause.message : "Could not join meeting"); }
@@ -1187,23 +1244,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setNotice("You ended this meeting for everyone.");
     window.setTimeout(() => window.location.replace("/"), 350);
   };
-  const handleHostHangup = async () => {
-  const wantsToEnd = window.confirm(
-    "Do you want to end the meeting?\n\nPress OK to continue\nPress Cancel to keep the meeting open",
-  );
-
-  if (!wantsToEnd) return;
-
-  const shouldEndForEveryone = window.confirm(
-    "Press OK to end for everyone. Press Cancel to leave only for me.",
-  );
-
-  if (shouldEndForEveryone) {
-    await endForEveryone();
-  } else {
-    await leave();
-  }
-};
   const toggleRecording = () => {
     if (recording) { recorder.current?.stop(); return; }
     if (!localStream.current || !window.MediaRecorder) { setNotice("Recording is unavailable until your camera or microphone is enabled."); return; }
@@ -1240,6 +1280,14 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setNotice(next ? "Your hand is raised. The host has been notified." : "You lowered your hand.");
   };
 
+  const toggleAway = async () => {
+    const current = room?.participants.find((person) => person.id === currentParticipantId)?.away ?? false;
+    const away = !current;
+    setRoom((value) => value ? { ...value, participants: value.participants.map((person) => person.id === currentParticipantId ? { ...person, away } : person) } : value);
+    await post({ action: "set_away", participantId: participantId.current, away });
+    setNotice(away ? "You are marked away. Return when you are ready." : "Welcome back. You can be prioritized when you speak again.");
+  };
+
   const allowParticipantToTalk = async (targetParticipantId: string) => {
     await post({ action: "host_allow_talk", participantId: participantId.current, targetParticipantId });
     setRoom((current) => current ? { ...current, participants: current.participants.map((person) => person.id === targetParticipantId ? { ...person, handRaised: false } : person) } : current);
@@ -1254,11 +1302,12 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setNotice(`${person.displayName} was removed from the meeting.`);
   };
 
-  if (loading) return <main className="room-loading"><LoaderCircle className="spin" size={30} /><p>Opening secure meeting room…</p></main>;
+  if (loading) return <ConnectingExperience name={displayName || "Guest"} passive />;
   if (!room) return <main className="room-loading error"><ShieldCheck size={32} /><h1>Meeting unavailable</h1><p>{error || "This invite link is invalid."}</p><Link className="btn btn-primary" href="/">Back to VaartaX</Link></main>;
 
   const waitingForScheduledTime = room.meeting.status === "scheduled" && room.meeting.scheduledAt && new Date(room.meeting.scheduledAt).getTime() > now;
   if (room.meeting.status === "ended") return <main className="room-loading error"><PhoneOff size={32} /><h1>Meeting ended</h1><p>This room was ended by the host and is no longer active for anyone.</p><a className="btn btn-primary" href="/">Back to VaartaX</a></main>;
+  if (!joined && joining) return <ConnectingExperience name={displayName || "Guest"} />;
   if (!joined && waitingForScheduledTime) return <main className="join-shell"><div className="join-glow" /><VaartaXBrand priority /><section className="join-card countdown-card"><span className="status scheduled"><i /> scheduled</span><div className="join-icon"><CalendarDays size={27} /></div><h1>{room.meeting.title}</h1><p>{formatDateTime(room.meeting.scheduledAt!)}</p><strong className="countdown">{countdown(new Date(room.meeting.scheduledAt!).getTime() - now)}</strong><p>This secure room will open automatically at the scheduled time.</p>{room.canHost ? <button className="btn btn-danger-outline full" onClick={() => void cancelScheduled()}><PhoneOff size={16} /> Cancel scheduled meeting</button> : null}</section></main>;
 
   if (!joined) return <main className="join-shell">
@@ -1286,19 +1335,29 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const visibleOthers = [...others]
     .sort((a, b) => (Number(b.cameraOn) - Number(a.cameraOn)) || (Date.parse(a.joinedAt) - Date.parse(b.joinedAt)))
     .slice(0, 10);
-  const pinnedRemotePerson = pinnedTile && !pinnedTile.startsWith("screen-")
-    ? others.find((person) => person.id === pinnedTile) ?? null
+  const firstRemoteShareId = Object.keys(remoteScreenStreams)[0] ?? null;
+  const hasAnyShare = screenSharing || Boolean(firstRemoteShareId);
+  const selfParticipant = room.participants.find((person) => person.id === currentParticipantId);
+  const eligibleParticipants = room.participants.filter((person) => !person.away);
+  const automaticFocusTile = activeSpeakerId && eligibleParticipants.some((person) => person.id === activeSpeakerId)
+    ? activeSpeakerId === currentParticipantId ? "local-camera" : activeSpeakerId
+    : eligibleParticipants.find((person) => person.cameraOn)?.id === currentParticipantId
+      ? "local-camera"
+      : eligibleParticipants.find((person) => person.cameraOn)?.id ?? (selfParticipant && !selfParticipant.away ? "local-camera" : others.find((person) => !person.away)?.id ?? "local-camera");
+  const focusTile = screenSharing ? "local-screen" : firstRemoteShareId ? `screen-${firstRemoteShareId}` : pinnedTile ?? automaticFocusTile;
+  const focusRemotePerson = focusTile && !focusTile.startsWith("screen-")
+    ? others.find((person) => person.id === focusTile) ?? null
     : null;
-  const pinnedRemoteScreenId = pinnedTile?.startsWith("screen-") ? pinnedTile.slice(7) : null;
+  const focusRemoteScreenId = focusTile?.startsWith("screen-") ? focusTile.slice(7) : null;
   const hasPinnedFocus = Boolean(
-    pinnedTile === "local-camera" ||
-    (pinnedTile === "local-screen" && screenSharing) ||
-    (pinnedRemotePerson && remoteStreams[pinnedRemotePerson.id]) ||
-    (pinnedRemoteScreenId && remoteScreenStreams[pinnedRemoteScreenId])
+    focusTile === "local-camera" ||
+    (focusTile === "local-screen" && screenSharing) ||
+    (focusRemotePerson && remoteStreams[focusRemotePerson.id]) ||
+    (focusRemoteScreenId && remoteScreenStreams[focusRemoteScreenId])
   );
-  const hasAnyShare = screenSharing || Object.keys(remoteScreenStreams).length > 0;
   const translationSpeakerCount = others.filter((person) => remoteStreams[person.id]?.getAudioTracks().length).length;
   const handRaised = room.participants.find((person) => person.id === currentParticipantId)?.handRaised ?? false;
+  const away = selfParticipant?.away ?? false;
   const raisedHands = room.participants.filter((person) => person.id !== currentParticipantId && person.handRaised);
   return <main className="meeting-shell">
     <header className="meeting-header"><div><button className="vx-icon" onClick={() => void leave()} aria-label="Leave to dashboard"><ArrowLeft size={19} /></button><div><span><i /> LIVE</span><strong>{room.meeting.title}</strong></div></div><div><code>{room.meeting.roomCode}</code><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button><button className="btn btn-glass compact" onClick={copyLink}><Copy size={15} /> Invite</button>{room.canHost ? <button className={`btn btn-glass compact host-control-trigger ${hostControlsOpen ? "active" : ""}`} onClick={() => setHostControlsOpen((value) => !value)}><SlidersHorizontal size={15} /> Host controls</button> : null}<button
@@ -1328,19 +1387,19 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
           {hasPinnedFocus ? (
             <>
               <ResizablePinnedStage>
-                {pinnedTile === "local-screen" && screenSharing ? (
-                  <div className="video-tile shared-content main-focus"><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className="pin-tile active" onClick={() => setPinnedTile(null)}>Unpin</button></div>
-                ) : pinnedRemoteScreenId && remoteScreenStreams[pinnedRemoteScreenId] ? (
-                  <RemoteVideo stream={remoteScreenStreams[pinnedRemoteScreenId]} name={`${room.participants.find((p) => p.id === pinnedRemoteScreenId)?.displayName ?? "Participant"}'s screen`} muted={false} translating={false} isScreen pinned onPin={() => setPinnedTile(null)} />
-                ) : pinnedTile === "local-camera" ? (
-                  <div className="video-tile local main-focus"><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile active" onClick={() => setPinnedTile(null)}>Unpin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
-                ) : pinnedRemotePerson && remoteStreams[pinnedRemotePerson.id] ? (
-                  <RemoteVideo stream={remoteStreams[pinnedRemotePerson.id]} name={`${pinnedRemotePerson.displayName} · ${pinnedRemotePerson.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled} translating={translationEnabled} pinned onPin={() => setPinnedTile(null)} />
+                {focusTile === "local-screen" && screenSharing ? (
+                  <div className="video-tile shared-content main-focus"><video ref={localScreenVideo} autoPlay muted playsInline /><span>{displayName}&apos;s screen</span><button className={`pin-tile ${pinnedTile ? "active" : ""}`} onClick={() => setPinnedTile(pinnedTile ? null : "local-screen")}>{pinnedTile ? "Unpin" : "Pin"}</button></div>
+                ) : focusRemoteScreenId && remoteScreenStreams[focusRemoteScreenId] ? (
+                  <RemoteVideo stream={remoteScreenStreams[focusRemoteScreenId]} name={`${room.participants.find((p) => p.id === focusRemoteScreenId)?.displayName ?? "Participant"}'s screen`} muted={false} translating={false} isScreen pinned={Boolean(pinnedTile)} onPin={() => setPinnedTile(pinnedTile ? null : `screen-${focusRemoteScreenId}`)} />
+                ) : focusTile === "local-camera" ? (
+                  <div className={`video-tile local main-focus ${activeSpeakerId === currentParticipantId ? "active-speaker" : ""}`}><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {away ? "Away" : micOn ? "🎙" : "Muted"}</span><button className={`pin-tile ${pinnedTile ? "active" : ""}`} onClick={() => setPinnedTile(pinnedTile ? null : "local-camera")}>{pinnedTile ? "Unpin" : "Pin"}</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div>
+                ) : focusRemotePerson && remoteStreams[focusRemotePerson.id] ? (
+                  <RemoteVideo stream={remoteStreams[focusRemotePerson.id]} name={`${focusRemotePerson.displayName} · ${focusRemotePerson.away ? "Away" : focusRemotePerson.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled} translating={translationEnabled} pinned={Boolean(pinnedTile)} active={activeSpeakerId === focusRemotePerson.id} onPin={() => setPinnedTile(pinnedTile ? null : focusRemotePerson.id)} />
                 ) : null}
               </ResizablePinnedStage>
               <div className="participant-strip">
-                {pinnedTile !== "local-camera" ? <div className="video-tile local"><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {micOn ? "🎙" : "Muted"}</span><button className="pin-tile" onClick={() => setPinnedTile("local-camera")}>Pin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div> : null}
-                {visibleOthers.filter((person) => person.id !== pinnedTile).map((person) => remoteStreams[person.id] ? <RemoteVideo key={person.id} stream={remoteStreams[person.id]} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled} translating={translationEnabled} onPin={() => setPinnedTile(person.id)} /> : <ParticipantVideoPlaceholder key={person.id} name={`${person.displayName} · ${person.micOn ? "Mic on" : "Muted"}`} />)}
+                {focusTile !== "local-camera" ? <div className={`video-tile local ${activeSpeakerId === currentParticipantId ? "active-speaker" : ""}`}><video ref={localVideo} autoPlay muted playsInline /><span>{displayName} · You {away ? "Away" : micOn ? "🎙" : "Muted"}</span><button className="pin-tile" onClick={() => setPinnedTile("local-camera")}>Pin</button>{!cameraOn ? <div className="camera-placeholder"><span>{initials(displayName)}</span><CameraOff size={20} /></div> : null}</div> : null}
+                {visibleOthers.filter((person) => person.id !== focusTile).map((person) => remoteStreams[person.id] ? <RemoteVideo key={person.id} stream={remoteStreams[person.id]} name={`${person.displayName} · ${person.away ? "Away" : person.micOn ? "Mic on" : "Muted"}`} muted={translationEnabled} translating={translationEnabled} active={activeSpeakerId === person.id} onPin={() => setPinnedTile(person.id)} /> : <ParticipantVideoPlaceholder key={person.id} name={`${person.displayName} · ${person.away ? "Away" : person.micOn ? "Mic on" : "Muted"}`} />)}
               </div>
             </>
           ) : hasAnyShare ? (
@@ -1365,7 +1424,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
-        <div className={`call-controls ${controlsVisible ? "" : "is-hidden"}`} onMouseEnter={showControls}><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={room.canHost ? () => void handleHostHangup() : () => void leave()} aria-label={room.canHost ? "End meeting for everyone" : "Leave meeting for me"}><PhoneOff size={20} /></button></div>
+        <div className={`call-controls ${controlsVisible ? "" : "is-hidden"}`} onMouseEnter={showControls}><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={away ? "away-active" : ""} onClick={() => void toggleAway()} aria-label={away ? "Return to meeting" : "Mark me away"} title={away ? "I'm back" : "Away from meeting"}><Coffee size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={() => setEndDialogOpen(true)} aria-label={room.canHost ? "Open end meeting options" : "Leave meeting"}><PhoneOff size={20} /></button></div>
         <button
           className={`live-panel-toggle ${livePanelOpen ? "is-open" : ""}`}
           onClick={() => setLivePanelOpen((value) => !value)}
@@ -1386,7 +1445,35 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         </aside>
       ) : null}
     </div>
+    {endDialogOpen ? <EndCallDialog canHost={room.canHost} onCancel={() => setEndDialogOpen(false)} onLeave={async () => { setEndDialogOpen(false); await leave(); }} onEnd={async () => { setEndDialogOpen(false); await endForEveryone(); }} /> : null}
   </main>;
+}
+
+function ConnectingExperience({ name, passive = false }: { name: string; passive?: boolean }) {
+  const [position, setPosition] = useState(50);
+  const [target, setTarget] = useState(78);
+  const [score, setScore] = useState(0);
+  const move = (amount: number) => setPosition((current) => {
+    const next = Math.min(94, Math.max(6, current + amount));
+    if (Math.abs(next - target) < 8) {
+      setScore((value) => value + 1);
+      setTarget(10 + Math.round(Math.random() * 80));
+    }
+    return next;
+  });
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowLeft" || event.key.toLowerCase() === "a") move(-7);
+      if (event.key === "ArrowRight" || event.key.toLowerCase() === "d") move(7);
+    };
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  });
+  return <main className="connecting-experience"><div className="connecting-aurora" /><section><VaartaXBrand priority /><div className="connecting-title"><Gamepad2 size={22} /><span><strong>Preparing your room, {name}</strong><small>{passive ? "Opening the secure meeting space" : "Camera, audio and live collaboration are connecting"}</small></span></div><div className="focus-dash" aria-label="Interactive connection game"><div className="focus-dash-track"><i className="focus-target" style={{ left: `${target}%` }} /><button className="focus-player" style={{ left: `${position}%` }} aria-label="Focus runner"><Sparkles size={18} /></button></div><div className="focus-dash-meta"><span>Collect the insight</span><strong>{score} collected</strong></div><div className="focus-dash-controls"><button onClick={() => move(-7)} aria-label="Move left">←</button><small>Use A/D or arrow keys while you connect</small><button onClick={() => move(7)} aria-label="Move right">→</button></div></div><div className="connecting-progress"><i /><span>Establishing a secure connection…</span></div></section></main>;
+}
+
+function EndCallDialog({ canHost, onCancel, onLeave, onEnd }: { canHost: boolean; onCancel: () => void; onLeave: () => Promise<void>; onEnd: () => Promise<void> }) {
+  return <div className="call-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}><section className="call-dialog" role="dialog" aria-modal="true" aria-labelledby="end-call-title"><span className="call-dialog-icon"><PhoneOff size={24} /></span><h2 id="end-call-title">{canHost ? "End or leave this meeting?" : "Leave this meeting?"}</h2><p>{canHost ? "You can close the room for everyone, or leave while the meeting continues." : "Your camera and microphone will be disconnected immediately."}</p><div>{canHost ? <button className="btn end-everyone" onClick={() => void onEnd()}><PhoneOff size={16} /> End for everyone</button> : null}<button className="btn btn-glass" onClick={() => void onLeave()}><LogOut size={16} /> Leave meeting</button><button className="btn dialog-cancel" onClick={onCancel}>Stay in meeting</button></div></section></div>;
 }
 
 function EntryPolicyEditor({ value, onChange }: { value: EntryPolicy; onChange: (value: EntryPolicy) => void }) {
@@ -1395,7 +1482,7 @@ function EntryPolicyEditor({ value, onChange }: { value: EntryPolicy; onChange: 
 }
 
 function ResizablePinnedStage({ children }: { children: ReactNode }) {
-  const [size, setSize] = useState({ width: 100, height: 78 });
+  const [size, setSize] = useState({ width: 100, height: 96 });
   const drag = useRef<{ x: number; y: number; width: number; height: number; direction: string } | null>(null);
   const begin = (direction: string) => (event: ReactPointerEvent<HTMLButtonElement>) => {
     event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
@@ -1407,7 +1494,7 @@ function ResizablePinnedStage({ children }: { children: ReactNode }) {
     const bounds = parent.getBoundingClientRect();
     const horizontal = start.direction.includes("e") ? event.clientX - start.x : start.direction.includes("w") ? start.x - event.clientX : 0;
     const vertical = start.direction.includes("s") ? event.clientY - start.y : start.direction.includes("n") ? start.y - event.clientY : 0;
-    setSize({ width: Math.min(100, Math.max(45, start.width + horizontal / Math.max(1, bounds.width) * 100)), height: Math.min(88, Math.max(38, start.height + vertical / Math.max(1, bounds.height) * 100)) });
+    setSize({ width: Math.min(100, Math.max(30, start.width + horizontal / Math.max(1, bounds.width) * 100)), height: Math.min(100, Math.max(30, start.height + vertical / Math.max(1, bounds.height) * 100)) });
   };
   const end = (event: ReactPointerEvent<HTMLButtonElement>) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); drag.current = null; };
   return <div className="focus-stage resizable-pinned" style={{ width: `${size.width}%`, height: `${size.height}%` }} aria-label="Resizable pinned view">{children}{["n", "ne", "e", "se", "s", "sw", "w", "nw"].map((direction) => <button type="button" key={direction} className={`resize-handle resize-${direction}`} onPointerDown={begin(direction)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} aria-label={`Resize pinned view from ${direction}`} />)}</div>;
@@ -1535,9 +1622,10 @@ function ParticipantDrawer({
                   {person.isHost ? " (Host)" : ""}
                   {person.id === currentParticipantId ? " (You)" : ""}
                   {person.handRaised ? <em className="raised-hand-label"><Hand size={12} /> Hand raised</em> : null}
+                  {person.away ? <em className="away-label"><Coffee size={12} /> Away</em> : null}
                 </strong>
                 <small>
-                  {person.micOn ? "Mic on" : "Muted"} · {person.cameraOn ? "Camera on" : "Camera off"}
+                  {person.away ? "Not currently at the meeting" : `${person.micOn ? "Mic on" : "Muted"} · ${person.cameraOn ? "Camera on" : "Camera off"}`}
                 </small>
               </div>
               {canHost && person.handRaised ? <button className="allow-talk" onClick={() => void onAllowTalk(person.id)}><Hand size={14} /> Allow to speak</button> : null}
@@ -1571,7 +1659,7 @@ function SharedWhiteboard({ strokes, updatedBy, onStroke, onClear, onClose }: { 
   return <section className="shared-whiteboard" aria-label="Shared meeting whiteboard"><header><div><PenLine size={18} /><span><strong>Shared whiteboard</strong><small>{updatedBy ? `${updatedBy} is collaborating` : "Visible to everyone"}</small></span></div><div className="board-tools">{["#8b5cf6", "#ef4444", "#22c55e", "#2563eb", "#111827"].map((option) => <button key={option} className={color === option ? "active" : ""} style={{ background: option }} onClick={() => setColor(option)} aria-label={`Use ${option}`} />)}<button className="board-icon" onClick={() => void onClear()} aria-label="Clear whiteboard"><Trash2 size={16} /></button><button className="board-icon" onClick={() => void onClose()} aria-label="Close whiteboard for everyone"><X size={17} /></button></div></header><svg ref={board} viewBox="0 0 1000 600" preserveAspectRatio="none" onPointerDown={begin} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}>{strokes.map((stroke) => <polyline key={stroke.id} points={polyline(stroke.points)} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />)}{draft.length > 1 ? <polyline points={polyline(draft)} fill="none" stroke={color} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" /> : null}</svg></section>;
 }
 
-function RemoteVideo({ stream, name, muted = false, translating = false, pinned = false, onPin, isScreen = false }: { stream: MediaStream; name: string; muted?: boolean; translating?: boolean; pinned?: boolean; onPin?: () => void; isScreen?: boolean }) {
+function RemoteVideo({ stream, name, muted = false, translating = false, pinned = false, active = false, onPin, isScreen = false }: { stream: MediaStream; name: string; muted?: boolean; translating?: boolean; pinned?: boolean; active?: boolean; onPin?: () => void; isScreen?: boolean }) {
   const ref = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (!ref.current) return;
@@ -1579,7 +1667,7 @@ function RemoteVideo({ stream, name, muted = false, translating = false, pinned 
     void ref.current.play().catch(() => undefined);
     return () => { if (ref.current) ref.current.srcObject = null; };
   }, [stream]);
-  return <div className={`video-tile ${isScreen ? "shared-content" : ""} ${pinned ? "main-focus pinned" : ""}`}><video ref={ref} autoPlay playsInline muted={muted} /><span>{name}{translating ? " · Translating voice" : ""}</span>{onPin ? <button className={`pin-tile ${pinned ? "active" : ""}`} onClick={onPin}>{pinned ? "Unpin" : "Pin"}</button> : null}</div>;
+  return <div className={`video-tile ${isScreen ? "shared-content" : ""} ${pinned ? "main-focus pinned" : ""} ${active ? "active-speaker" : ""}`}><video ref={ref} autoPlay playsInline muted={muted} /><span>{name}{translating ? " · Translating voice" : ""}</span>{onPin ? <button className={`pin-tile ${pinned ? "active" : ""}`} onClick={onPin}>{pinned ? "Unpin" : "Pin"}</button> : null}</div>;
 }
 function ParticipantVideoPlaceholder({ name }: { name: string }) { return <div className="video-tile participant-placeholder"><div className="camera-placeholder"><span>{initials(name)}</span><CameraOff size={20} /></div><span>{name} · Camera off or connecting</span></div>; }
 function EmptyLive({ icon: Icon, title, text }: { icon: typeof Radio; title: string; text: string }) { return <div className="empty-live"><Icon size={23} /><strong>{title}</strong><p>{text}</p></div>; }
