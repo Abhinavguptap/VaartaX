@@ -33,6 +33,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       decisionRows,
       signalRows,
       handSignalRows,
+      presenceSignalRows,
       chatRows,
       whiteboardRow,
       actor,
@@ -58,6 +59,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         ? db.select().from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), eq(meetingSignals.toParticipantId, participantId), gt(meetingSignals.createdAt, signalSince))).orderBy(asc(meetingSignals.createdAt)).limit(200)
         : Promise.resolve([]),
       db.select({ fromParticipantId: meetingSignals.fromParticipantId, signalType: meetingSignals.signalType }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), inArray(meetingSignals.signalType, ["raise_hand", "lower_hand"]))).orderBy(desc(meetingSignals.createdAt)).limit(500),
+      db.select({ fromParticipantId: meetingSignals.fromParticipantId, signalType: meetingSignals.signalType }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), inArray(meetingSignals.signalType, ["participant_away", "participant_back"]))).orderBy(desc(meetingSignals.createdAt)).limit(500),
       db.select().from(liveChatMessages).where(eq(liveChatMessages.meetingId, meeting.id)).orderBy(asc(liveChatMessages.createdAt)).limit(250),
       db.select().from(whiteboardStates).where(eq(whiteboardStates.meetingId, meeting.id)).limit(1),
       getActor(),
@@ -65,6 +67,8 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
 
     const raisedHands = new Map<string, boolean>();
     handSignalRows.reverse().forEach((signal) => raisedHands.set(signal.fromParticipantId, signal.signalType === "raise_hand"));
+    const awayParticipants = new Map<string, boolean>();
+    presenceSignalRows.reverse().forEach((signal) => awayParticipants.set(signal.fromParticipantId, signal.signalType === "participant_away"));
 
     return Response.json({
       meeting: publicMeeting(meeting),
@@ -73,9 +77,10 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         admissionStatus,
         isHost: email === meeting.ownerEmail,
         handRaised: raisedHands.get(participant.id) === true,
+        away: awayParticipants.get(participant.id) === true,
       })),
       waitingParticipants: actor?.email === meeting.ownerEmail
-        ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail, handRaised: false }))
+        ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail, handRaised: false, away: false }))
         : [],
       admissionStatus: participantId ? participantRows.find((row) => row.id === participantId)?.admissionStatus ?? null : null,
       entryPolicy,
@@ -239,6 +244,12 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       const raised = payload.raised === true;
       await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_hands", signalType: raised ? "raise_hand" : "lower_hand", payload: "{}", createdAt: now });
       return Response.json({ ok: true, raised });
+    }
+
+    if (action === "set_away") {
+      const away = payload.away === true;
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_presence", signalType: away ? "participant_away" : "participant_back", payload: "{}", createdAt: now });
+      return Response.json({ ok: true, away });
     }
 
     if (action === "host_allow_talk") {
