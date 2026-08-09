@@ -186,6 +186,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .participant-count.active {
   color: #c7b5fa;
 }
+.participant-count .away-count {
+  padding: 3px 6px;
+  border: 1px solid rgba(255, 190, 92, .24);
+  border-radius: 999px;
+  background: rgba(255, 190, 92, .1);
+  color: #ffc878;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: .02em;
+}
 .meeting-body { height: calc(100vh - 64px); display: grid; grid-template-columns: minmax(0,1fr) 390px; transition: grid-template-columns .28s ease; }
 .meeting-body.panel-collapsed { grid-template-columns: minmax(0,1fr) 0px; }
 .video-stage {
@@ -393,7 +404,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .meeting-media-layout { height:100%; min-height:0; min-width:0; display:flex; flex-direction:column; gap:10px; }
 .shared-stage,.focus-stage { flex:1; min-height:0; min-width:0; display:grid; place-items:stretch; }
 .shared-stage .video-tile,.focus-stage .video-tile { min-height:0; width:100%; height:100%; }
-.main-focus video,.shared-content video { width:100%; height:100%; object-fit:contain; background:#050608; }
+.main-focus video,.shared-content video { width:100%; height:100%; background:transparent; }
 .participant-strip { flex:0 0 150px; min-height:0; display:flex; gap:9px; overflow-x:auto; overflow-y:hidden; padding:2px 1px 5px; }
 .participant-strip:empty { display:none; }
 .participant-strip .video-tile,.participant-strip .participant-placeholder { flex:0 0 220px; min-height:140px; height:140px; }
@@ -462,10 +473,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .entry-policy label { grid-template-columns:92px 1fr; align-items:center; margin-bottom:8px; }
 .entry-policy select { width:100%; min-height:38px; border:1px solid var(--line); border-radius:9px; padding:0 9px; color:var(--text); background:var(--bg-soft); }
 .entry-policy > small { display:block; color:var(--muted); font-size:8px; line-height:1.45; }
-.resizable-pinned { position:relative; flex:0 0 auto; align-self:center; justify-self:center; min-width:30%; min-height:30%; max-width:100%; max-height:100%; transition:none; }
-.resizable-pinned .video-tile video,.video-tile.shared-content video { object-fit:contain; }
+.resizable-pinned { position:relative; flex:1 1 auto; align-self:center; justify-self:center; min-width:30%; min-height:30%; max-width:100%; max-height:calc(100% - 160px); transition:none; touch-action:none; }
+.meeting-media-layout:has(.participant-strip:empty) { gap:0; }
+.meeting-media-layout:has(.participant-strip:empty) .resizable-pinned,
+.meeting-body.panel-collapsed .resizable-pinned { max-height:100%; }
+.zoom-layer { width:100%; height:100%; display:grid; place-items:stretch; overflow:hidden; border-radius:17px; transform-origin:center; transition:transform .16s ease-out; background:radial-gradient(circle at 50% 42%,rgba(92,67,151,.24),rgba(9,7,17,.96)); }
+.zoom-layer > .video-tile { width:100%; height:100%; }
+.resizable-pinned .video-tile:not(.shared-content) video { object-fit:cover; }
+.resizable-pinned .video-tile.shared-content video,.video-tile.shared-content video { object-fit:contain; background:linear-gradient(145deg,#151023,#090712); }
 .video-tile.local:not(.shared-content) video { transform:scaleX(-1); }
 .video-tile.active-speaker { border-color:rgba(96,224,183,.82); box-shadow:0 0 0 3px rgba(72,211,167,.18),0 18px 45px rgba(0,0,0,.28); }
+.meeting-zoom-controls { position:absolute; left:14px; top:14px; z-index:15; display:flex; gap:6px; padding:5px; border:1px solid rgba(255,255,255,.16); border-radius:12px; background:rgba(8,6,15,.76); box-shadow:0 10px 30px rgba(0,0,0,.28); backdrop-filter:blur(12px); }
+.meeting-zoom-controls button { width:31px; height:31px; display:grid; place-items:center; border:1px solid rgba(255,255,255,.1); border-radius:8px; color:#ede8f6; background:rgba(255,255,255,.055); cursor:pointer; }
+.meeting-zoom-controls button:hover:not(:disabled) { color:#fff; border-color:rgba(187,159,255,.5); background:rgba(156,124,255,.22); }.meeting-zoom-controls button:disabled { opacity:.34; cursor:not-allowed; }
 .resize-handle { position:absolute; z-index:12; border:0; padding:0; background:transparent; touch-action:none; }
 .resize-n,.resize-s { left:14px; right:14px; height:10px; cursor:ns-resize; }
 .resize-n { top:-5px; }.resize-s { bottom:-5px; }
@@ -493,7 +513,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 /* Call sounds, raised hands, profile pictures and integrations */
 .call-controls button.hand-raised { color:#1f152e; border-color:#d8bd68; background:linear-gradient(145deg,#ffe9a3,#f4bf4f); box-shadow:0 0 0 5px rgba(244,191,79,.12); }
-.call-controls button.away-active { color:#1d1527; border-color:#d8b5ff; background:linear-gradient(145deg,#e5d2ff,#b98bfa); box-shadow:0 0 0 5px rgba(185,139,250,.12); }
 .raised-hands-alert { position:fixed; right:18px; top:72px; z-index:39; width:min(330px,calc(100vw - 28px)); padding:11px; border:1px solid rgba(244,191,79,.35); border-radius:14px; background:var(--panel-strong); box-shadow:var(--shadow); }
 .raised-hands-alert header { display:flex; align-items:center; gap:7px; padding:2px 3px 8px; color:#f4c95e; font-size:11px; }
 .raised-hands-alert > button { width:100%; min-height:42px; display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:8px; padding:6px; border:0; border-radius:10px; color:var(--text); background:var(--panel-light); cursor:pointer; text-align:left; }
@@ -502,7 +521,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .away-label { display:inline-flex; align-items:center; gap:4px; margin-left:7px; color:#c9a9f5; font-size:8px; font-style:normal; }
 .allow-talk { min-height:32px; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:0 9px; border:1px solid rgba(244,191,79,.35); border-radius:9px; color:#f4c95e; background:rgba(244,191,79,.08); cursor:pointer; font-size:8px; white-space:nowrap; }
 
-/* Professional interactive room connection experience */
+/* Normal connection stays calm and professional; the game is reserved for
+   genuine recovery states below. */
+.secure-connecting { min-height:100vh; position:relative; overflow:hidden; display:grid; place-items:center; padding:24px; color:var(--text); background:radial-gradient(circle at 50% 40%,rgba(116,78,207,.2),transparent 34%),var(--bg); }
+.secure-connecting-glow { position:absolute; width:520px; height:520px; border-radius:50%; background:radial-gradient(circle,rgba(156,124,255,.15),transparent 68%); filter:blur(24px); }
+.secure-connecting > section { position:relative; z-index:1; width:min(470px,100%); padding:28px; border:1px solid var(--line-strong); border-radius:24px; text-align:center; background:color-mix(in srgb,var(--panel-strong) 95%,transparent); box-shadow:0 30px 90px rgba(0,0,0,.4); backdrop-filter:blur(18px); }
+.secure-connecting > section > .vx-brand { justify-content:center; }.secure-connecting-mark { width:62px; height:62px; position:relative; display:grid; place-items:center; margin:28px auto 15px; border:1px solid rgba(181,155,249,.28); border-radius:20px; color:#c7b4fa; background:rgba(156,124,255,.09); }.secure-connecting-mark i { position:absolute; right:7px; bottom:7px; width:9px; height:9px; border-radius:50%; background:#65d8b8; box-shadow:0 0 0 5px rgba(101,216,184,.11); animation:pulse 1.3s ease infinite; }.secure-connecting h1 { margin:0; font-size:20px; }.secure-connecting p { margin:8px 0 20px; color:var(--muted); font-size:10px; }.secure-connecting small { display:block; margin-top:10px; color:var(--muted); font-size:8px; }
+.secure-progress { height:5px; position:relative; overflow:hidden; border-radius:999px; background:rgba(255,255,255,.07); }.secure-progress i { position:absolute; inset:0 auto 0 -35%; width:42%; border-radius:inherit; background:linear-gradient(90deg,#8d6ade,#c4abff,#62d7b7); animation:secure-progress 1.45s ease-in-out infinite; } @keyframes secure-progress { 55%,100% { left:105%; } }
+
+/* Professional interactive recovery experience */
 .connecting-experience { min-height:100vh; position:relative; overflow:hidden; display:grid; place-items:center; padding:24px; color:var(--text); background:radial-gradient(circle at 50% 38%,rgba(126,83,219,.24),transparent 38%),var(--bg); }
 .connecting-aurora { position:absolute; width:680px; height:680px; border-radius:50%; background:conic-gradient(from 20deg,rgba(150,111,255,.14),rgba(79,215,185,.1),rgba(255,152,169,.12),rgba(150,111,255,.14)); filter:blur(55px); animation:connecting-orbit 10s linear infinite; }
 .connecting-experience > section { position:relative; z-index:1; width:min(620px,100%); padding:24px; border:1px solid var(--line-strong); border-radius:26px; background:color-mix(in srgb,var(--panel-strong) 94%,transparent); box-shadow:0 34px 100px rgba(0,0,0,.42); backdrop-filter:blur(20px); }
@@ -515,6 +542,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .focus-target { width:25px; height:25px; border-radius:50%; background:#63d9b8; box-shadow:0 0 0 8px rgba(99,217,184,.1),0 0 26px rgba(99,217,184,.5); animation:target-breathe 1.4s ease-in-out infinite; }
 .focus-dash-meta,.focus-dash-controls,.connecting-progress { display:flex; align-items:center; justify-content:space-between; gap:10px; }.focus-dash-meta { margin-top:10px; color:var(--muted); font-size:9px; }.focus-dash-meta strong { color:#73ddbf; }.focus-dash-controls { margin-top:12px; }.focus-dash-controls button { width:42px; height:34px; border:1px solid var(--line); border-radius:10px; color:var(--text); background:var(--panel-light); cursor:pointer; font-size:17px; }.focus-dash-controls small { color:var(--muted); text-align:center; font-size:8px; }
 .connecting-progress { justify-content:center; margin-top:18px; color:var(--muted); font-size:9px; }.connecting-progress i { width:8px; height:8px; border-radius:50%; background:#68dabb; box-shadow:0 0 0 5px rgba(104,218,187,.11); animation:pulse 1.2s ease-in-out infinite; }
+.recovery-retry { width:100%; min-height:43px; margin-top:14px; display:flex; align-items:center; justify-content:center; gap:7px; }
 @keyframes connecting-orbit { to { transform:rotate(360deg); } } @keyframes target-breathe { 50% { transform:translate(-50%,-50%) scale(.78); opacity:.65; } }
 
 /* In-app end-call confirmation; never falls back to a browser dialog. */
