@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent, ReactNode, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 import VaartaXBrand from "./vaartax-brand";
@@ -12,6 +12,7 @@ import {
   MessageCircle, PenLine, Trash2, X,
   SlidersHorizontal, UserCog, Languages, PanelRightClose, PanelRightOpen,
   Search, BarChart3, Sun, Moon, Hand, Coffee, Gamepad2, LogOut,
+  WifiOff, RefreshCw, ZoomIn, ZoomOut, Maximize2,
 } from "lucide-react";
 
 type Meeting = { id: string; title: string; roomCode: string; status: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null };
@@ -121,6 +122,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [joining, setJoining] = useState(false);
   const [endDialogOpen, setEndDialogOpen] = useState(false);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
+  const [connectionIssue, setConnectionIssue] = useState<string | null>(() => typeof navigator !== "undefined" && !navigator.onLine ? "Your device is offline." : null);
+  const [retryingConnection, setRetryingConnection] = useState(false);
   const [entryPolicy, setEntryPolicy] = useState<EntryPolicy>({ microphone: "participant", camera: "participant" });
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     if (typeof window === "undefined") return "dark";
@@ -200,6 +203,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const remoteMediaTracks = useRef(new Map<string, Map<string, MediaStreamTrack>>());
   const connectingSoundTimer = useRef<number | null>(null);
   const connectingStartedAt = useRef(0);
+  const failedRoomPolls = useRef(0);
+  const automaticAway = useRef(false);
   const endedSoundPlayed = useRef(false);
   const translationSession = useRef<Session | null>(null);
   const translationGeneration = useRef(0);
@@ -213,6 +218,14 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const translationPlaybackSources = useRef(new Set<AudioBufferSourceNode>());
 
   const endpoint = `/api/rooms/${encodeURIComponent(token)}`;
+
+  useEffect(() => {
+    const offline = () => setConnectionIssue("Your internet connection was lost. VaartaX will reconnect automatically when it returns.");
+    const online = () => setConnectionIssue(null);
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    return () => { window.removeEventListener("offline", offline); window.removeEventListener("online", online); };
+  }, []);
 
   useEffect(() => {
     const notifyDeparture = () => {
@@ -506,6 +519,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     const response = await fetch(endpoint, { cache: "no-store" });
     const body = await safeJson<RoomData & { error?: string }>(response);
     if (!response.ok) throw new Error(body.error ?? "Meeting room unavailable");
+    failedRoomPolls.current = 0;
+    setConnectionIssue(null);
     setRoom(body);
     setNow(Date.parse(body.serverTime));
     if (!displayName && body.viewer?.displayName) setDisplayName(body.viewer.displayName);
@@ -516,7 +531,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     const peerMap = peers.current;
     const playbackSources = translationPlaybackSources.current;
     const id = window.setTimeout(() => {
-      fetchRoom().catch((cause) => setError(cause instanceof Error ? cause.message : "Meeting room unavailable")).finally(() => setLoading(false));
+      fetchRoom().catch((cause) => {
+        const message = cause instanceof Error ? cause.message : "Meeting room unavailable";
+        setError(message);
+        if (!navigator.onLine || cause instanceof TypeError || /server|network|fetch|empty response|unavailable/i.test(message)) setConnectionIssue(navigator.onLine ? "VaartaX could not reach the meeting service." : "Your device is offline.");
+      }).finally(() => setLoading(false));
     }, 0);
     return () => {
       window.clearTimeout(id);
@@ -553,6 +572,53 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     if (!response.ok) throw new Error(body.error ?? "Room action failed");
     return body;
   };
+
+  // Teams-style automatic presence. Switching tabs/windows marks a
+  // participant away after a short grace period; prolonged inactivity does
+  // the same. Returning or interacting restores availability immediately.
+  useEffect(() => {
+    if (!joined || !participantId.current) return;
+    let awayTimer: number | null = null;
+    let lastActivityAt = Date.now();
+    let lastPointerUpdate = 0;
+    const publish = (away: boolean) => {
+      if (automaticAway.current === away) return;
+      automaticAway.current = away;
+      setRoom((current) => current ? { ...current, participants: current.participants.map((person) => person.id === participantId.current ? { ...person, away } : person) } : current);
+      void post({ action: "set_away", participantId: participantId.current, away }).catch(() => undefined);
+    };
+    const cancelAwayTimer = () => { if (awayTimer) window.clearTimeout(awayTimer); awayTimer = null; };
+    const scheduleAway = (delay = 15_000) => {
+      cancelAwayTimer();
+      awayTimer = window.setTimeout(() => publish(true), delay);
+    };
+    const active = () => {
+      lastActivityAt = Date.now();
+      if (!document.hidden && document.hasFocus()) { cancelAwayTimer(); publish(false); }
+    };
+    const pointerActivity = () => {
+      const nowTime = Date.now();
+      if (nowTime - lastPointerUpdate < 1500) return;
+      lastPointerUpdate = nowTime; active();
+    };
+    const visibility = () => document.hidden ? scheduleAway(15_000) : active();
+    const blur = () => scheduleAway(30_000);
+    const idleCheck = window.setInterval(() => { if (!document.hidden && Date.now() - lastActivityAt >= 5 * 60_000) publish(true); }, 15_000);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("blur", blur);
+    window.addEventListener("focus", active);
+    window.addEventListener("keydown", active);
+    window.addEventListener("pointerdown", active);
+    window.addEventListener("pointermove", pointerActivity);
+    active();
+    return () => {
+      cancelAwayTimer(); window.clearInterval(idleCheck);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("blur", blur); window.removeEventListener("focus", active);
+      window.removeEventListener("keydown", active); window.removeEventListener("pointerdown", active); window.removeEventListener("pointermove", pointerActivity);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joined]);
 
   const sendSignal = (toParticipantId: string, signalType: Signal["signalType"], value: unknown) => {
     void post({ action: "signal", participantId: participantId.current, toParticipantId, signalType, payload: JSON.stringify(value) }).catch(() => undefined);
@@ -796,6 +862,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         const response = await fetch(url, { cache: "no-store" });
         const body = await safeJson<RoomData>(response);
         if (!response.ok || cancelled) return;
+        failedRoomPolls.current = 0;
+        setConnectionIssue(null);
         for (const signal of body.signals) await handleSignal(signal);
         if (body.signals.length) signalSince.current = body.signals[body.signals.length - 1].createdAt;
         if (body.admissionStatus === "removed") {
@@ -829,7 +897,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         }
         tick += 1;
         if (tick % 4 === 0) void post({ action: "heartbeat", participantId: participantId.current, displayName, micOn, cameraOn });
-      } catch { /* a later poll retries */ }
+      } catch {
+        failedRoomPolls.current += 1;
+        if (failedRoomPolls.current >= 3) setConnectionIssue(navigator.onLine ? "The meeting service is temporarily unreachable. Your call will retry automatically." : "Your internet connection was lost.");
+      }
     };
     void poll();
     const id = window.setInterval(() => void poll(), 1600);
@@ -1280,14 +1351,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setNotice(next ? "Your hand is raised. The host has been notified." : "You lowered your hand.");
   };
 
-  const toggleAway = async () => {
-    const current = room?.participants.find((person) => person.id === currentParticipantId)?.away ?? false;
-    const away = !current;
-    setRoom((value) => value ? { ...value, participants: value.participants.map((person) => person.id === currentParticipantId ? { ...person, away } : person) } : value);
-    await post({ action: "set_away", participantId: participantId.current, away });
-    setNotice(away ? "You are marked away. Return when you are ready." : "Welcome back. You can be prioritized when you speak again.");
-  };
-
   const allowParticipantToTalk = async (targetParticipantId: string) => {
     await post({ action: "host_allow_talk", participantId: participantId.current, targetParticipantId });
     setRoom((current) => current ? { ...current, participants: current.participants.map((person) => person.id === targetParticipantId ? { ...person, handRaised: false } : person) } : current);
@@ -1302,12 +1365,24 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setNotice(`${person.displayName} was removed from the meeting.`);
   };
 
-  if (loading) return <ConnectingExperience name={displayName || "Guest"} passive />;
+  const retryRoomConnection = async () => {
+    setRetryingConnection(true);
+    try {
+      failedRoomPolls.current = 0;
+      if (joined) setConnectionIssue(null);
+      else await fetchRoom();
+    } catch (cause) {
+      setConnectionIssue(cause instanceof Error ? cause.message : "VaartaX is still unable to reconnect.");
+    } finally { setRetryingConnection(false); }
+  };
+
+  if (connectionIssue) return <IssueRecoveryExperience name={displayName || "Guest"} message={connectionIssue} retrying={retryingConnection} onRetry={retryRoomConnection} />;
+  if (loading) return <SecureConnectingScreen name={displayName || "Guest"} message="Opening the secure meeting space" />;
   if (!room) return <main className="room-loading error"><ShieldCheck size={32} /><h1>Meeting unavailable</h1><p>{error || "This invite link is invalid."}</p><Link className="btn btn-primary" href="/">Back to VaartaX</Link></main>;
 
   const waitingForScheduledTime = room.meeting.status === "scheduled" && room.meeting.scheduledAt && new Date(room.meeting.scheduledAt).getTime() > now;
   if (room.meeting.status === "ended") return <main className="room-loading error"><PhoneOff size={32} /><h1>Meeting ended</h1><p>This room was ended by the host and is no longer active for anyone.</p><a className="btn btn-primary" href="/">Back to VaartaX</a></main>;
-  if (!joined && joining) return <ConnectingExperience name={displayName || "Guest"} />;
+  if (!joined && joining) return <SecureConnectingScreen name={displayName || "Guest"} message="Camera, audio and collaboration are connecting" />;
   if (!joined && waitingForScheduledTime) return <main className="join-shell"><div className="join-glow" /><VaartaXBrand priority /><section className="join-card countdown-card"><span className="status scheduled"><i /> scheduled</span><div className="join-icon"><CalendarDays size={27} /></div><h1>{room.meeting.title}</h1><p>{formatDateTime(room.meeting.scheduledAt!)}</p><strong className="countdown">{countdown(new Date(room.meeting.scheduledAt!).getTime() - now)}</strong><p>This secure room will open automatically at the scheduled time.</p>{room.canHost ? <button className="btn btn-danger-outline full" onClick={() => void cancelScheduled()}><PhoneOff size={16} /> Cancel scheduled meeting</button> : null}</section></main>;
 
   if (!joined) return <main className="join-shell">
@@ -1359,6 +1434,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const handRaised = room.participants.find((person) => person.id === currentParticipantId)?.handRaised ?? false;
   const away = selfParticipant?.away ?? false;
   const raisedHands = room.participants.filter((person) => person.id !== currentParticipantId && person.handRaised);
+  const awayParticipants = room.participants.filter((person) => person.id !== currentParticipantId && person.away);
   return <main className="meeting-shell">
     <header className="meeting-header"><div><button className="vx-icon" onClick={() => void leave()} aria-label="Leave to dashboard"><ArrowLeft size={19} /></button><div><span><i /> LIVE</span><strong>{room.meeting.title}</strong></div></div><div><code>{room.meeting.roomCode}</code><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button><button className="btn btn-glass compact" onClick={copyLink}><Copy size={15} /> Invite</button>{room.canHost ? <button className={`btn btn-glass compact host-control-trigger ${hostControlsOpen ? "active" : ""}`} onClick={() => setHostControlsOpen((value) => !value)}><SlidersHorizontal size={15} /> Host controls</button> : null}<button
   className={`participant-count ${participantsOpen ? "active" : ""}`}
@@ -1366,7 +1442,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   aria-label="Show participants"
   aria-expanded={participantsOpen}
 >
-  <Users size={16} /> {room.participants.length}
+  <Users size={16} /> {room.participants.length}{room.canHost && awayParticipants.length ? <i className="away-count">{awayParticipants.length} away</i> : null}
 </button></div></header>
     {room.canHost && hostControlsOpen ? <HostMediaControls participants={room.participants} waitingParticipants={room.waitingParticipants ?? []} onAdmit={async (id) => { await post({ action: "admit_participant", participantId: participantId.current, targetParticipantId: id }); setNotice("Participant admitted."); }} currentParticipantId={currentParticipantId} micOn={micOn} cameraOn={cameraOn} onToggleMyMic={toggleMic} onToggleMyCamera={toggleCamera} onControl={hostMediaControl} onRemove={removeParticipant} onClose={() => setHostControlsOpen(false)} /> : null}
     {participantsOpen ? (
@@ -1424,7 +1500,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
-        <div className={`call-controls ${controlsVisible ? "" : "is-hidden"}`} onMouseEnter={showControls}><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={away ? "away-active" : ""} onClick={() => void toggleAway()} aria-label={away ? "Return to meeting" : "Mark me away"} title={away ? "I'm back" : "Away from meeting"}><Coffee size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={() => setEndDialogOpen(true)} aria-label={room.canHost ? "Open end meeting options" : "Leave meeting"}><PhoneOff size={20} /></button></div>
+        <div className={`call-controls ${controlsVisible ? "" : "is-hidden"}`} onMouseEnter={showControls}><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}<button className="hangup" onClick={() => setEndDialogOpen(true)} aria-label={room.canHost ? "Open end meeting options" : "Leave meeting"}><PhoneOff size={20} /></button></div>
         <button
           className={`live-panel-toggle ${livePanelOpen ? "is-open" : ""}`}
           onClick={() => setLivePanelOpen((value) => !value)}
@@ -1449,7 +1525,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   </main>;
 }
 
-function ConnectingExperience({ name, passive = false }: { name: string; passive?: boolean }) {
+function SecureConnectingScreen({ name, message }: { name: string; message: string }) {
+  return <main className="secure-connecting"><div className="secure-connecting-glow" /><section><VaartaXBrand priority /><div className="secure-connecting-mark"><ShieldCheck size={24} /><i /></div><h1>Getting things ready, {name}</h1><p>{message}</p><div className="secure-progress"><i /></div><small>This normally takes only a moment.</small></section></main>;
+}
+
+function IssueRecoveryExperience({ name, message, retrying, onRetry }: { name: string; message: string; retrying: boolean; onRetry: () => Promise<void> }) {
   const [position, setPosition] = useState(50);
   const [target, setTarget] = useState(78);
   const [score, setScore] = useState(0);
@@ -1469,7 +1549,7 @@ function ConnectingExperience({ name, passive = false }: { name: string; passive
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   });
-  return <main className="connecting-experience"><div className="connecting-aurora" /><section><VaartaXBrand priority /><div className="connecting-title"><Gamepad2 size={22} /><span><strong>Preparing your room, {name}</strong><small>{passive ? "Opening the secure meeting space" : "Camera, audio and live collaboration are connecting"}</small></span></div><div className="focus-dash" aria-label="Interactive connection game"><div className="focus-dash-track"><i className="focus-target" style={{ left: `${target}%` }} /><button className="focus-player" style={{ left: `${position}%` }} aria-label="Focus runner"><Sparkles size={18} /></button></div><div className="focus-dash-meta"><span>Collect the insight</span><strong>{score} collected</strong></div><div className="focus-dash-controls"><button onClick={() => move(-7)} aria-label="Move left">←</button><small>Use A/D or arrow keys while you connect</small><button onClick={() => move(7)} aria-label="Move right">→</button></div></div><div className="connecting-progress"><i /><span>Establishing a secure connection…</span></div></section></main>;
+  return <main className="connecting-experience issue-recovery"><div className="connecting-aurora" /><section><VaartaXBrand priority /><div className="connecting-title"><WifiOff size={22} /><span><strong>We hit a connection problem, {name}</strong><small>{message}</small></span></div><div className="focus-dash" aria-label="Interactive recovery game"><div className="focus-dash-track"><i className="focus-target" style={{ left: `${target}%` }} /><button className="focus-player" style={{ left: `${position}%` }} aria-label="Focus runner"><Gamepad2 size={18} /></button></div><div className="focus-dash-meta"><span>Collect insights while VaartaX retries</span><strong>{score} collected</strong></div><div className="focus-dash-controls"><button onClick={() => move(-7)} aria-label="Move left">←</button><small>Use A/D or arrow keys</small><button onClick={() => move(7)} aria-label="Move right">→</button></div></div><button className="btn btn-primary recovery-retry" onClick={() => void onRetry()} disabled={retrying}>{retrying ? <RefreshCw className="spin" size={16} /> : <RefreshCw size={16} />} {retrying ? "Checking connection…" : "Try again now"}</button></section></main>;
 }
 
 function EndCallDialog({ canHost, onCancel, onLeave, onEnd }: { canHost: boolean; onCancel: () => void; onLeave: () => Promise<void>; onEnd: () => Promise<void> }) {
@@ -1482,8 +1562,12 @@ function EntryPolicyEditor({ value, onChange }: { value: EntryPolicy; onChange: 
 }
 
 function ResizablePinnedStage({ children }: { children: ReactNode }) {
-  const [size, setSize] = useState({ width: 100, height: 96 });
+  const [size, setSize] = useState({ width: 100, height: 100 });
+  const [zoom, setZoom] = useState(1);
   const drag = useRef<{ x: number; y: number; width: number; height: number; direction: string } | null>(null);
+  const touchPoints = useRef(new Map<number, { x: number; y: number }>());
+  const pinchStart = useRef<{ distance: number; zoom: number } | null>(null);
+  const changeZoom = (next: number) => setZoom(Math.min(4, Math.max(1, next)));
   const begin = (direction: string) => (event: ReactPointerEvent<HTMLButtonElement>) => {
     event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = { x: event.clientX, y: event.clientY, width: size.width, height: size.height, direction };
@@ -1497,7 +1581,28 @@ function ResizablePinnedStage({ children }: { children: ReactNode }) {
     setSize({ width: Math.min(100, Math.max(30, start.width + horizontal / Math.max(1, bounds.width) * 100)), height: Math.min(100, Math.max(30, start.height + vertical / Math.max(1, bounds.height) * 100)) });
   };
   const end = (event: ReactPointerEvent<HTMLButtonElement>) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); drag.current = null; };
-  return <div className="focus-stage resizable-pinned" style={{ width: `${size.width}%`, height: `${size.height}%` }} aria-label="Resizable pinned view">{children}{["n", "ne", "e", "se", "s", "sw", "w", "nw"].map((direction) => <button type="button" key={direction} className={`resize-handle resize-${direction}`} onPointerDown={begin(direction)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} aria-label={`Resize pinned view from ${direction}`} />)}</div>;
+  const pinchDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest("button")) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    touchPoints.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touchPoints.current.size === 2) {
+      const [a, b] = [...touchPoints.current.values()];
+      pinchStart.current = { distance: Math.hypot(a.x - b.x, a.y - b.y), zoom };
+    }
+  };
+  const pinchMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!touchPoints.current.has(event.pointerId)) return;
+    touchPoints.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touchPoints.current.size !== 2 || !pinchStart.current) return;
+    const [a, b] = [...touchPoints.current.values()];
+    changeZoom(pinchStart.current.zoom * Math.hypot(a.x - b.x, a.y - b.y) / Math.max(1, pinchStart.current.distance));
+  };
+  const pinchEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    touchPoints.current.delete(event.pointerId); pinchStart.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  const wheelZoom = (event: ReactWheelEvent<HTMLDivElement>) => { event.preventDefault(); changeZoom(zoom + (event.deltaY < 0 ? .2 : -.2)); };
+  return <div className="focus-stage resizable-pinned" style={{ width: `${size.width}%`, height: `${size.height}%` }} aria-label="Resizable and zoomable meeting view" onWheel={wheelZoom} onPointerDown={pinchDown} onPointerMove={pinchMove} onPointerUp={pinchEnd} onPointerCancel={pinchEnd}><div className="zoom-layer" style={{ transform: `scale(${zoom})` }}>{children}</div><div className="meeting-zoom-controls"><button type="button" onClick={() => changeZoom(zoom - .25)} disabled={zoom <= 1} aria-label="Zoom out"><ZoomOut size={17} /></button><button type="button" onClick={() => changeZoom(zoom + .25)} disabled={zoom >= 4} aria-label="Zoom in"><ZoomIn size={17} /></button><button type="button" onClick={() => setZoom(1)} disabled={zoom === 1} aria-label="Reset zoom"><Maximize2 size={16} /></button></div>{["n", "ne", "e", "se", "s", "sw", "w", "nw"].map((direction) => <button type="button" key={direction} className={`resize-handle resize-${direction}`} onPointerDown={begin(direction)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} aria-label={`Resize view from ${direction}`} />)}</div>;
 }
 
 function parsePollMessage(message: LiveMessage): PollMessage | null {
