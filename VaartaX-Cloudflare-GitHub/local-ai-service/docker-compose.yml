@@ -1,0 +1,26 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-data:/root/.ollama
+
+  vaartax-ai:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    environment:
+      AI_GATEWAY_TOKEN: ${AI_GATEWAY_TOKEN:?Set AI_GATEWAY_TOKEN}
+      OLLAMA_INTERNAL_URL: http://ollama:11434
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - whisper-cache:/root/.cache/huggingface
+
+volumes:
+  ollama-data:
+  whisper-cache:
