@@ -186,6 +186,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const processedSignals = useRef(new Set<string>());
   const signalSince = useRef("1970-01-01T00:00:00.000Z");
   const recognition = useRef<SpeechRecognitionLike | null>(null);
+  // Web Speech Recognition may own a separate microphone capture from the
+  // WebRTC track. Keep a synchronous privacy gate so muting disables both
+  // paths before React state or a network update has time to settle.
+  const micOnRef = useRef(true);
   const speechLangIndex = useRef(0);
   const speechNoResultStreak = useRef(0);
   const elapsedStart = useRef(0);
@@ -254,7 +258,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     const AudioContextClass = window.AudioContext;
     if (!AudioContextClass) return;
     const tracks = localStream.current?.getAudioTracks() ?? [];
-    const enabledBefore = tracks.map((track) => track.enabled);
     tracks.forEach((track) => { track.enabled = false; });
     const context = new AudioContextClass({ latencyHint: "interactive" });
     try {
@@ -276,7 +279,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     } catch { /* Audio feedback is optional when a browser blocks playback. */ }
     finally {
       await context.close().catch(() => undefined);
-      tracks.forEach((track, index) => { if (track.readyState === "live") track.enabled = enabledBefore[index] ?? false; });
+      // A participant may press Mute while the tone is playing. Never restore
+      // an older enabled state and accidentally reopen the outgoing mic.
+      tracks.forEach((track) => { if (track.readyState === "live") track.enabled = micOnRef.current; });
     }
   };
 
@@ -707,7 +712,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     if (processedSignals.current.has(signal.id)) return;
     processedSignals.current.add(signal.id);
     if (signal.signalType === "host_mute") {
+      micOnRef.current = false;
       localStream.current?.getAudioTracks().forEach((track) => { track.enabled = false; });
+      recognition.current?.stop();
+      setListening(false);
+      setInterim("");
       setMicOn(false); setNotice("The host muted your microphone.");
       void post({ action: "media_state", participantId: participantId.current, micOn: false, cameraOn });
       return;
@@ -989,7 +998,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         }
       }
       setCameraOn(true); setMicOn(true);
+      micOnRef.current = true;
     } catch {
+      micOnRef.current = false;
       setCameraOn(false); setMicOn(false); setNotice("Joined without camera or microphone. You can still use the live record.");
     }
   };
@@ -1014,6 +1025,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       localStream.current?.getAudioTracks().forEach((track) => { track.enabled = joinResult.micOn; });
       localStream.current?.getVideoTracks().forEach((track) => { track.enabled = joinResult.cameraOn; });
       setMicOn(joinResult.micOn);
+      micOnRef.current = joinResult.micOn;
       setCameraOn(joinResult.cameraOn);
       if (joinResult.requestMicOn && !joinResult.micOn) setMediaRequest("mic");
       else if (joinResult.requestCameraOn && !joinResult.cameraOn) setMediaRequest("camera");
@@ -1036,7 +1048,15 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const toggleMic = async () => {
     const tracks = localStream.current?.getAudioTracks() ?? [];
     if (!tracks.length) { await startMedia(); return; }
-    const next = !micOn; tracks.forEach((track) => { track.enabled = next; }); setMicOn(next);
+    const next = !micOn;
+    micOnRef.current = next;
+    tracks.forEach((track) => { track.enabled = next; });
+    if (!next) {
+      recognition.current?.stop();
+      setListening(false);
+      setInterim("");
+    }
+    setMicOn(next);
     void post({ action: "media_state", participantId: participantId.current, micOn: next, cameraOn });
   };
 
@@ -1053,6 +1073,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
           if (sender) await sender.replaceTrack(tracks[0]); else peer.addTrack(tracks[0], localStream.current);
         }
       } else tracks.forEach((track) => { track.enabled = true; });
+      micOnRef.current = true;
       setMicOn(true); setMediaRequest(null); setNotice("Microphone unmuted with your permission.");
       void post({ action: "media_state", participantId: participantId.current, micOn: true, cameraOn });
     } catch { setNotice("Microphone permission was not granted. You remain muted."); }
@@ -1163,6 +1184,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const elapsed = () => { const seconds = Math.floor((Date.now() - elapsedStart.current) / 1000); return `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`; };
 
   const postTranscriptSegment = async (text: string, attempt = 1): Promise<void> => {
+    if (!micOnRef.current) return;
     try {
       await post({ action: "transcript", participantId: participantId.current, content: text });
     } catch (cause) {
@@ -1176,6 +1198,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   };
 
   const startListening = () => {
+    if (!micOnRef.current || !joined || waitingForAdmission) return;
     const speechWindow = window as typeof window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
     const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!Recognition) { setNotice("Live speech recognition is not supported in this browser. Use the transcript text box instead."); return; }
@@ -1189,7 +1212,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     // get the *recognition* language close enough to catch real words.
     service.continuous = true; service.interimResults = true;
     service.lang = SPEECH_LANG_CANDIDATES[speechLangIndex.current] ?? navigator.language ?? "en-IN";
-    const restart = () => { try { service.start(); recognition.current = service; setListening(true); } catch { /* browser is already restarting it */ } };
+    const restart = () => {
+      if (!micOnRef.current || !joined || waitingForAdmission) return;
+      try { service.start(); recognition.current = service; setListening(true); } catch { /* browser is already restarting it */ }
+    };
     const rotateLanguageIfStuck = () => {
       speechNoResultStreak.current += 1;
       if (speechNoResultStreak.current >= 4) {
@@ -1199,6 +1225,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       }
     };
     service.onresult = (event) => {
+      if (!micOnRef.current) { setInterim(""); return; }
       let draft = "";
       let gotFinal = false;
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
@@ -1217,7 +1244,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       setInterim("");
       // Restart immediately (no artificial delay) so a mid-sentence pause
       // in the browser's recognizer never becomes a real gap in capture.
-      if (joined && !waitingForAdmission) { rotateLanguageIfStuck(); restart(); }
+      if (joined && !waitingForAdmission && micOnRef.current) { rotateLanguageIfStuck(); restart(); }
     };
     service.onerror = (event) => {
       recognition.current = null;
@@ -1229,7 +1256,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       // capture (permission denied, no mic, network down).
       const benign = event.error === "no-speech" || event.error === "aborted";
       if (benign) {
-        if (joined && !waitingForAdmission) { rotateLanguageIfStuck(); restart(); }
+        if (joined && !waitingForAdmission && micOnRef.current) { rotateLanguageIfStuck(); restart(); }
         return;
       }
       if (event.error === "not-allowed" || event.error === "service-not-allowed") {
@@ -1237,7 +1264,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         return;
       }
       setNotice("Live transcription temporarily stopped and will restart automatically.");
-      if (joined && !waitingForAdmission) window.setTimeout(restart, 250);
+      if (joined && !waitingForAdmission && micOnRef.current) window.setTimeout(restart, 250);
     };
     recognition.current = service; service.start(); setListening(true); setNotice("Live transcript is listening on this device.");
   };
@@ -1562,23 +1589,30 @@ function EntryPolicyEditor({ value, onChange }: { value: EntryPolicy; onChange: 
 }
 
 function ResizablePinnedStage({ children }: { children: ReactNode }) {
-  const [size, setSize] = useState({ width: 100, height: 100 });
+  // One scale value keeps the stage at a professional 16:9 ratio. Independent
+  // width/height dragging previously stretched faces and made the room look
+  // unlike established meeting products.
+  const [size, setSize] = useState(92);
   const [zoom, setZoom] = useState(1);
-  const drag = useRef<{ x: number; y: number; width: number; height: number; direction: string } | null>(null);
+  const drag = useRef<{ x: number; y: number; size: number; direction: string } | null>(null);
   const touchPoints = useRef(new Map<number, { x: number; y: number }>());
   const pinchStart = useRef<{ distance: number; zoom: number } | null>(null);
   const changeZoom = (next: number) => setZoom(Math.min(4, Math.max(1, next)));
   const begin = (direction: string) => (event: ReactPointerEvent<HTMLButtonElement>) => {
     event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { x: event.clientX, y: event.clientY, width: size.width, height: size.height, direction };
+    drag.current = { x: event.clientX, y: event.clientY, size, direction };
   };
   const move = (event: ReactPointerEvent<HTMLButtonElement>) => {
     const start = drag.current; const parent = event.currentTarget.parentElement?.parentElement;
     if (!start || !parent) return;
     const bounds = parent.getBoundingClientRect();
-    const horizontal = start.direction.includes("e") ? event.clientX - start.x : start.direction.includes("w") ? start.x - event.clientX : 0;
-    const vertical = start.direction.includes("s") ? event.clientY - start.y : start.direction.includes("n") ? start.y - event.clientY : 0;
-    setSize({ width: Math.min(100, Math.max(30, start.width + horizontal / Math.max(1, bounds.width) * 100)), height: Math.min(100, Math.max(30, start.height + vertical / Math.max(1, bounds.height) * 100)) });
+    const changes: number[] = [];
+    if (start.direction.includes("e")) changes.push((event.clientX - start.x) / Math.max(1, bounds.width) * 100);
+    if (start.direction.includes("w")) changes.push((start.x - event.clientX) / Math.max(1, bounds.width) * 100);
+    if (start.direction.includes("s")) changes.push((event.clientY - start.y) / Math.max(1, bounds.height) * 100);
+    if (start.direction.includes("n")) changes.push((start.y - event.clientY) / Math.max(1, bounds.height) * 100);
+    const delta = changes.reduce((total, value) => total + value, 0) / Math.max(1, changes.length);
+    setSize(Math.min(100, Math.max(42, start.size + delta)));
   };
   const end = (event: ReactPointerEvent<HTMLButtonElement>) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); drag.current = null; };
   const pinchDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1602,7 +1636,7 @@ function ResizablePinnedStage({ children }: { children: ReactNode }) {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
   const wheelZoom = (event: ReactWheelEvent<HTMLDivElement>) => { event.preventDefault(); changeZoom(zoom + (event.deltaY < 0 ? .2 : -.2)); };
-  return <div className="focus-stage resizable-pinned" style={{ width: `${size.width}%`, height: `${size.height}%` }} aria-label="Resizable and zoomable meeting view" onWheel={wheelZoom} onPointerDown={pinchDown} onPointerMove={pinchMove} onPointerUp={pinchEnd} onPointerCancel={pinchEnd}><div className="zoom-layer" style={{ transform: `scale(${zoom})` }}>{children}</div><div className="meeting-zoom-controls"><button type="button" onClick={() => changeZoom(zoom - .25)} disabled={zoom <= 1} aria-label="Zoom out"><ZoomOut size={17} /></button><button type="button" onClick={() => changeZoom(zoom + .25)} disabled={zoom >= 4} aria-label="Zoom in"><ZoomIn size={17} /></button><button type="button" onClick={() => setZoom(1)} disabled={zoom === 1} aria-label="Reset zoom"><Maximize2 size={16} /></button></div>{["n", "ne", "e", "se", "s", "sw", "w", "nw"].map((direction) => <button type="button" key={direction} className={`resize-handle resize-${direction}`} onPointerDown={begin(direction)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} aria-label={`Resize view from ${direction}`} />)}</div>;
+  return <div className="focus-stage resizable-pinned" style={{ width: `${size}%` }} aria-label="Resizable 16:9 and zoomable meeting view" onWheel={wheelZoom} onPointerDown={pinchDown} onPointerMove={pinchMove} onPointerUp={pinchEnd} onPointerCancel={pinchEnd}><div className="zoom-layer" style={{ transform: `scale(${zoom})` }}>{children}</div><div className="meeting-zoom-controls"><button type="button" onClick={() => changeZoom(zoom - .25)} disabled={zoom <= 1} aria-label="Zoom out"><ZoomOut size={17} /></button><button type="button" onClick={() => changeZoom(zoom + .25)} disabled={zoom >= 4} aria-label="Zoom in"><ZoomIn size={17} /></button><button type="button" onClick={() => setZoom(1)} disabled={zoom === 1} aria-label="Reset zoom"><Maximize2 size={16} /></button></div>{["n", "ne", "e", "se", "s", "sw", "w", "nw"].map((direction) => <button type="button" key={direction} className={`resize-handle resize-${direction}`} onPointerDown={begin(direction)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} aria-label={`Resize view from ${direction}`} />)}</div>;
 }
 
 function parsePollMessage(message: LiveMessage): PollMessage | null {
