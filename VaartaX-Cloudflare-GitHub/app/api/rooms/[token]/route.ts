@@ -301,6 +301,11 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     }
 
     if (action === "transcript") {
+      // The server is the final privacy boundary. A delayed browser speech
+      // event must never create a transcript after the participant muted.
+      if (!participant.micOn || participant.admissionStatus !== "admitted") {
+        return Response.json({ error: "Unmute before contributing to the transcript" }, { status: 409 });
+      }
       const rawContent = clean(payload.content, 2_000);
       if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
       // translateTranscriptToEnglish never throws; on any Gemini failure it
