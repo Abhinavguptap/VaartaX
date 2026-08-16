@@ -20,6 +20,8 @@
     }
   ],
   "vars": {
+    "OLLAMA_MODEL": "qwen2.5:3b",
+    "WHISPER_MODEL": "small",
     "GEMINI_MODEL": "gemini-3.5-flash"
   },
   "observability": {
