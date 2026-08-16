@@ -3,6 +3,10 @@ export interface VaartaXRuntimeEnv {
   BUCKET?: R2Bucket;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  LOCAL_AI_BASE_URL?: string;
+  LOCAL_AI_TOKEN?: string;
+  OLLAMA_MODEL?: string;
+  WHISPER_MODEL?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
 }
