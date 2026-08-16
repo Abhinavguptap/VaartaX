@@ -814,16 +814,14 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         autoProcessedCount.current = Math.max(autoProcessedCount.current, targetCount);
         if (body.code === "AI_NOT_CONFIGURED") {
           setAiAutomation("needs-key");
-          setNotice("AI automation is ready and will start when the Gemini key is configured.");
+          setNotice("AI automation is ready and will start when the local Ollama gateway is connected.");
           return;
         }
         if (body.code === "AI_RATE_LIMITED") {
-          // Don't hammer Gemini again on the very next transcript segment —
-          // quota won't have recovered by then. Back off for a while and
-          // let manual/task-panel entry still work in the meantime.
+          // Back off briefly when the self-hosted gateway is at capacity.
           aiCooldownUntil.current = Date.now() + 45_000;
           setAiAutomation("idle");
-          setNotice("AI task/decision detection hit Gemini's rate limit and will resume automatically in about a minute.");
+          setNotice("The local AI gateway is busy; task and decision detection will retry automatically in about a minute.");
           return;
         }
         throw new Error(body.error ?? "AI automation failed");
