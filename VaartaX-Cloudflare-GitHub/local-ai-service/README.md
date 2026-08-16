@@ -19,7 +19,7 @@ Then run:
 
 ```bash
 docker compose up -d --build
-docker compose exec ollama ollama pull qwen2.5:7b
+docker compose exec ollama ollama pull qwen2.5:3b
 ```
 
 For an NVIDIA GPU, install the NVIDIA Container Toolkit and change the Whisper
@@ -37,7 +37,7 @@ Add these Worker variables/secrets:
 ```text
 LOCAL_AI_BASE_URL=https://your-ai-gateway.example.com
 LOCAL_AI_TOKEN=<same value as AI_GATEWAY_TOKEN>
-OLLAMA_MODEL=qwen2.5:7b
+OLLAMA_MODEL=qwen2.5:3b
 WHISPER_MODEL=small
 ```
 
