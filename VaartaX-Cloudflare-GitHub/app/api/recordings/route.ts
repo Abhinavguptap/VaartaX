@@ -91,7 +91,7 @@ export async function POST(request: Request) {
       return Response.json({ recording: { ...recording, status: "processed" }, meetingId, counts: { transcript: processed.transcript.length, tasks: processed.tasks.length, decisions: processed.decisions.length } }, { status: 201 });
     } catch (processingError) {
       const needsKey = processingError instanceof AiNotConfiguredError;
-      const message = needsKey ? "Add GEMINI_API_KEY to enable automatic processing" : processingError instanceof Error ? processingError.message.slice(0, 300) : "Recording processing failed";
+      const message = needsKey ? "Configure the local Ollama and Whisper gateway to enable automatic processing" : processingError instanceof Error ? processingError.message.slice(0, 300) : "Recording processing failed";
       await Promise.all([
         getDb().update(recordings).set({ status: needsKey ? "needs_configuration" : "failed", errorMessage: message }).where(eq(recordings.id, recordingId)),
         getDb().update(meetings).set({ transcriptStatus: needsKey ? "needs_configuration" : "failed", updatedAt: new Date().toISOString() }).where(eq(meetings.id, meetingId!)),
