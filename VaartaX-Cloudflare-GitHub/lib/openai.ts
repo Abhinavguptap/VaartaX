@@ -114,7 +114,7 @@ export async function extractMeetingUpdates(input: {
       "Confidence must reflect how explicit and unambiguous the commitment is.",
     ].join(" "),
     prompt: `Analyze this current meeting record:\n${record}`,
-    maxOutputTokens: 1400,
+    maxOutputTokens: 700,
     schema: extractionSchema,
   });
   return { tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [], decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [] };
@@ -153,7 +153,8 @@ async function localAiChat(input: { systemInstruction: string; prompt: string; m
       stream: false,
       messages: [{ role: "system", content: input.systemInstruction }, { role: "user", content: input.prompt }],
       ...(input.schema ? { format: input.schema } : {}),
-      options: { temperature: 0.1, num_predict: input.maxOutputTokens },
+      keep_alive: "30m",
+      options: { temperature: 0.1, num_predict: input.maxOutputTokens, num_ctx: 4096 },
     }),
   });
   if (!response.ok) throw await localAiHttpError(response, "Ollama request");
