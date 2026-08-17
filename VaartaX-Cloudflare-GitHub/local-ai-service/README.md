@@ -10,6 +10,7 @@ Install Docker Desktop, open this directory, and create a `.env` file:
 
 ```env
 AI_GATEWAY_TOKEN=replace-with-a-long-random-secret
+OLLAMA_MODEL=qwen2.5:3b
 WHISPER_MODEL=small
 WHISPER_DEVICE=cpu
 WHISPER_COMPUTE_TYPE=int8
@@ -20,6 +21,7 @@ Then run:
 ```bash
 docker compose up -d --build
 docker compose exec ollama ollama pull qwen2.5:3b
+docker compose restart vaartax-ai
 ```
 
 For an NVIDIA GPU, install the NVIDIA Container Toolkit and change the Whisper
