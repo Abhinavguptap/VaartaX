@@ -4,7 +4,6 @@ import { decisions, liveChatMessages, meetingSignals, meetings, participants, ta
 import { getActor } from "@/lib/actor";
 import { sendTaskEmail } from "@/lib/email";
 import { routeError } from "@/lib/route-response";
-import { translateTranscriptToEnglish } from "@/lib/openai";
 
 export const dynamic = "force-dynamic";
 
@@ -308,9 +307,9 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       }
       const rawContent = clean(payload.content, 2_000);
       if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
-      // translateTranscriptToEnglish never throws; on any local AI failure it
-      // falls back to the original recognized text so nothing spoken is lost.
-      const content = clean(await translateTranscriptToEnglish(rawContent), 2_000) || rawContent;
+      // Save speech immediately. Live transcription must never wait for a
+      // cold or busy Ollama model; task/decision analysis runs afterward.
+      const content = rawContent;
       const [segment] = await db.insert(transcriptSegments).values({
         id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id, speakerName: participant.displayName, content,
       }).returning();
