@@ -1,6 +1,7 @@
 import hmac
 import os
 import tempfile
+import asyncio
 from functools import lru_cache
 
 import httpx
@@ -9,6 +10,7 @@ from fastapi.responses import JSONResponse
 from faster_whisper import WhisperModel
 
 app = FastAPI(title="VaartaX Local AI Gateway", docs_url=None, redoc_url=None)
+ollama_slots = asyncio.Semaphore(1)
 
 
 def authorize(authorization: str | None = Header(default=None)) -> None:
@@ -32,12 +34,37 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.on_event("startup")
+async def warm_ollama() -> None:
+    """Load and retain the configured model before the first live request."""
+    base_url = os.environ.get("OLLAMA_INTERNAL_URL", "http://ollama:11434").rstrip("/")
+    model = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b").strip()
+    payload = {
+        "model": model,
+        "stream": False,
+        "keep_alive": "30m",
+        "messages": [{"role": "user", "content": "Reply OK"}],
+        "options": {"num_predict": 2, "num_ctx": 1024},
+    }
+    for delay in (2, 4, 8, 12):
+        try:
+            async with httpx.AsyncClient(timeout=180) as client:
+                response = await client.post(f"{base_url}/api/chat", json=payload)
+                if response.is_success:
+                    return
+        except httpx.HTTPError:
+            pass
+        await asyncio.sleep(delay)
+
+
 @app.post("/api/chat", dependencies=[Depends(authorize)])
 async def ollama_chat(payload: dict) -> JSONResponse:
     base_url = os.environ.get("OLLAMA_INTERNAL_URL", "http://ollama:11434").rstrip("/")
     try:
-        async with httpx.AsyncClient(timeout=240) as client:
-            response = await client.post(f"{base_url}/api/chat", json=payload)
+        payload.setdefault("keep_alive", "30m")
+        async with ollama_slots:
+            async with httpx.AsyncClient(timeout=240) as client:
+                response = await client.post(f"{base_url}/api/chat", json=payload)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Ollama is unavailable: {exc}") from exc
     return JSONResponse(content=response.json(), status_code=response.status_code)
