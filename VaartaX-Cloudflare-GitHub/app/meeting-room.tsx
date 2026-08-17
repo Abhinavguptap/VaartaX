@@ -67,15 +67,10 @@ const micAudioConstraints: MediaTrackConstraints = {
 
 const rtcConfig: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 
-// Not shown in any UI — used only to silently auto-detect what's being
-// spoken (see startListening). The Web Speech API has no true "detect any
-// language" mode, so this rotates through candidates whenever the current
-// one keeps failing to catch anything, until one actually recognizes speech.
-const SPEECH_LANG_CANDIDATES = [
-  "en-IN", "hi-IN", "gu-IN", "mr-IN", "bn-IN", "ta-IN", "te-IN",
-  "kn-IN", "ml-IN", "pa-IN", "ur-IN", "en-US", "es-ES", "fr-FR",
-  "ar-SA", "zh-CN",
-];
+// The current live transcript UI is English-first. A stable en-IN locale is
+// considerably more reliable for Indian English than silently rotating the
+// recognizer through unrelated languages after ordinary pauses.
+const DEFAULT_SPEECH_LANGUAGE = "en-IN";
 
 async function safeJson<T>(response: Response): Promise<T> {
   const raw = await response.text();
@@ -190,8 +185,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   // WebRTC track. Keep a synchronous privacy gate so muting disables both
   // paths before React state or a network update has time to settle.
   const micOnRef = useRef(true);
-  const speechLangIndex = useRef(0);
-  const speechNoResultStreak = useRef(0);
   const elapsedStart = useRef(0);
   const autoScheduledCount = useRef(0);
   const autoProcessedCount = useRef(0);
@@ -856,7 +849,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     if (!nextRoom.canUseAi || segmentCount === 0 || segmentCount <= autoScheduledCount.current) return;
     autoScheduledCount.current = segmentCount;
     if (autoTimer.current) window.clearTimeout(autoTimer.current);
-    autoTimer.current = window.setTimeout(() => void runAiAutomation(), 4200);
+    // Batch nearby lines so normal speech does not create simultaneous,
+    // CPU-heavy Ollama requests through the tunnel.
+    autoTimer.current = window.setTimeout(() => void runAiAutomation(), 10_000);
   };
 
   useEffect(() => {
@@ -1184,7 +1179,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const postTranscriptSegment = async (text: string, attempt = 1): Promise<void> => {
     if (!micOnRef.current) return;
     try {
-      await post({ action: "transcript", participantId: participantId.current, content: text });
+      const result = await post<{ segment: Segment }>({ action: "transcript", participantId: participantId.current, content: text });
+      // Display the final line immediately instead of waiting for the next
+      // room poll. The poll still reconciles data for every participant.
+      setRoom((current) => current ? { ...current, transcript: mergeById(current.transcript, [result.segment]) } : current);
     } catch (cause) {
       if (attempt >= 3) {
         setNotice(`Couldn't save a transcript line after retrying: "${text.slice(0, 60)}${text.length > 60 ? "…" : ""}"`);
@@ -1197,43 +1195,25 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const startListening = () => {
     if (!micOnRef.current || !joined || waitingForAdmission) return;
+    if (recognition.current) return;
     const speechWindow = window as typeof window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
     const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!Recognition) { setNotice("Live speech recognition is not supported in this browser. Use the transcript text box instead."); return; }
     const service = new Recognition();
-    // No manual language selection. Start with the browser's own locale
-    // (usually correct), then, if a few restarts in a row catch nothing at
-    // all, silently rotate through common candidate languages until one
-    // actually picks up real speech — then lock onto it. Whatever text
-    // comes out is translated to English server-side regardless of source
-    // language (translateTranscriptToEnglish), so detection just needs to
-    // get the *recognition* language close enough to catch real words.
     service.continuous = true; service.interimResults = true;
-    service.lang = SPEECH_LANG_CANDIDATES[speechLangIndex.current] ?? navigator.language ?? "en-IN";
+    service.lang = DEFAULT_SPEECH_LANGUAGE;
     const restart = () => {
       if (!micOnRef.current || !joined || waitingForAdmission) return;
       try { service.start(); recognition.current = service; setListening(true); } catch { /* browser is already restarting it */ }
     };
-    const rotateLanguageIfStuck = () => {
-      speechNoResultStreak.current += 1;
-      if (speechNoResultStreak.current >= 4) {
-        speechLangIndex.current = (speechLangIndex.current + 1) % SPEECH_LANG_CANDIDATES.length;
-        service.lang = SPEECH_LANG_CANDIDATES[speechLangIndex.current];
-        speechNoResultStreak.current = 0;
-      }
-    };
     service.onresult = (event) => {
       if (!micOnRef.current) { setInterim(""); return; }
       let draft = "";
-      let gotFinal = false;
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const text = event.results[index][0].transcript.trim();
-        if (event.results[index].isFinal && text) { void postTranscriptSegment(text); gotFinal = true; }
+        if (event.results[index].isFinal && text) void postTranscriptSegment(text);
         else draft += `${text} `;
       }
-      // Real speech was recognized — this is the right language. Stop
-      // rotating and stay here.
-      if (gotFinal || draft.trim()) speechNoResultStreak.current = 0;
       setInterim(draft.trim());
     };
     service.onend = () => {
@@ -1242,7 +1222,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       setInterim("");
       // Restart immediately (no artificial delay) so a mid-sentence pause
       // in the browser's recognizer never becomes a real gap in capture.
-      if (joined && !waitingForAdmission && micOnRef.current) { rotateLanguageIfStuck(); restart(); }
+      if (joined && !waitingForAdmission && micOnRef.current) window.setTimeout(restart, 150);
     };
     service.onerror = (event) => {
       recognition.current = null;
@@ -1254,7 +1234,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       // capture (permission denied, no mic, network down).
       const benign = event.error === "no-speech" || event.error === "aborted";
       if (benign) {
-        if (joined && !waitingForAdmission && micOnRef.current) { rotateLanguageIfStuck(); restart(); }
+        if (joined && !waitingForAdmission && micOnRef.current) window.setTimeout(restart, 150);
         return;
       }
       if (event.error === "not-allowed" || event.error === "service-not-allowed") {
@@ -1273,7 +1253,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   if (recognition.current) return;
 
   const timer = window.setTimeout(() => {
-    startListening();
+    if (!recognition.current && micOnRef.current) startListening();
   }, 500);
 
   return () => window.clearTimeout(timer);
