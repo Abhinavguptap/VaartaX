@@ -851,7 +851,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     if (autoTimer.current) window.clearTimeout(autoTimer.current);
     // Batch nearby lines so normal speech does not create simultaneous,
     // CPU-heavy Ollama requests through the tunnel.
-    autoTimer.current = window.setTimeout(() => void runAiAutomation(), 10_000);
+    autoTimer.current = window.setTimeout(() => void runAiAutomation(), 2_500);
   };
 
   useEffect(() => {
@@ -1241,7 +1241,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         setNotice("Microphone access is blocked, so live transcription can't run. Allow microphone access for this site and try again.");
         return;
       }
-      setNotice("Live transcription temporarily stopped and will restart automatically.");
+      setNotice("Live transcription is reconnecting.");
       if (joined && !waitingForAdmission && micOnRef.current) window.setTimeout(restart, 250);
     };
     recognition.current = service; service.start(); setListening(true); setNotice("Live transcript is listening on this device.");
@@ -1463,7 +1463,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     {translationOpen ? <LiveTranslationPopover enabled={translationEnabled} status={translationStatus} language={targetLanguage} speakerCount={translationSpeakerCount} onLanguage={(language) => { setTargetLanguage(language); if (translationEnabled) void startLiveTranslation(language); }} onToggle={() => translationEnabled ? stopLiveTranslation() : void startLiveTranslation()} onClose={() => setTranslationOpen(false)} /> : null}
     {mediaRequest ? <div className="media-request">{mediaRequest === "mic" ? <Mic size={19} /> : <Camera size={19} />}<div><strong>{mediaRequest === "mic" ? "The host asked you to unmute" : "The host asked you to switch on your camera"}</strong><small>{mediaRequest === "mic" ? "Your microphone stays off until you approve." : "Your camera stays off until you approve."}</small></div><button className="btn btn-primary compact" onClick={() => void (mediaRequest === "mic" ? acceptUnmuteRequest() : acceptCameraRequest())}>{mediaRequest === "mic" ? "Unmute" : "Camera on"}</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline media request"><X size={17} /></button></div> : null}
     <div className={`meeting-body ${livePanelOpen ? "" : "panel-collapsed"}`}>
-      <section className="video-stage" onMouseMove={showControls} onMouseLeave={() => setControlsVisible(false)}>
+      <section className="video-stage" onMouseMove={showControls}>
         <div className={`meeting-media-layout ${hasPinnedFocus ? "focus-mode" : hasAnyShare ? "focus-mode share-mode" : ""}`}>
           {hasPinnedFocus ? (
             <>
