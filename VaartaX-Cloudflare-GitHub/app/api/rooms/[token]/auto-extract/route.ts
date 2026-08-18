@@ -6,7 +6,7 @@ import { sendTaskEmail } from "@/lib/email";
 import { extractMeetingUpdates } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
-const MIN_AUTOMATION_CONFIDENCE = 0.78;
+const MIN_AUTOMATION_CONFIDENCE = 0.74;
 
 export async function POST(_request: Request, context: { params: Promise<{ token: string }> }) {
   try {
@@ -22,12 +22,13 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     }
 
     const [recentTranscript, participantRows, taskRows, decisionRows] = await Promise.all([
-      db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(desc(transcriptSegments.createdAt)).limit(220),
+      db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(desc(transcriptSegments.createdAt)).limit(64),
       db.select().from(participants).where(eq(participants.meetingId, meeting.id)).orderBy(asc(participants.joinedAt)).limit(100),
-      db.select().from(tasks).where(eq(tasks.meetingId, meeting.id)).orderBy(asc(tasks.createdAt)).limit(200),
-      db.select().from(decisions).where(eq(decisions.meetingId, meeting.id)).orderBy(asc(decisions.createdAt)).limit(200),
+      db.select().from(tasks).where(eq(tasks.meetingId, meeting.id)).orderBy(asc(tasks.createdAt)).limit(100),
+      db.select().from(decisions).where(eq(decisions.meetingId, meeting.id)).orderBy(asc(decisions.createdAt)).limit(100),
     ]);
-    const transcript = recentTranscript.reverse();
+    const newSegmentCount = Math.max(1, segmentCount - meeting.aiProcessedSegmentCount);
+    const transcript = recentTranscript.reverse().slice(-Math.min(64, newSegmentCount + 8));
     const extracted = await extractMeetingUpdates({
       title: meeting.title,
       transcript,
@@ -36,8 +37,8 @@ export async function POST(_request: Request, context: { params: Promise<{ token
       existingDecisions: decisionRows,
     });
 
-    const taskKeys = new Set(taskRows.map((task) => normalize(task.title)));
-    const decisionKeys = new Set(decisionRows.map((decision) => normalize(decision.title)));
+    const taskTitles = taskRows.map((task) => task.title);
+    const decisionTitles = decisionRows.map((decision) => decision.title);
     const createdTasks: Array<typeof tasks.$inferSelect> = [];
     const createdDecisions: Array<typeof decisions.$inferSelect> = [];
     const now = new Date().toISOString();
@@ -46,9 +47,8 @@ export async function POST(_request: Request, context: { params: Promise<{ token
       const title = clean(candidate.title, 300);
       const matchedAssignee = resolveAssignee(candidate.assignee, participantRows);
       const assignee = matchedAssignee?.displayName ?? "";
-      const key = normalize(title);
-      if (!title || !assignee || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || taskKeys.has(key)) continue;
-      taskKeys.add(key);
+      if (!title || !assignee || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, taskTitles)) continue;
+      taskTitles.push(title);
       const assigneeEmail = matchedAssignee?.email ?? null;
       const proposedDeadline = clean(candidate.deadline, 80) || null;
       const deadline = proposedDeadline && transcript.some((segment) => normalize(segment.content).includes(normalize(proposedDeadline))) ? proposedDeadline : null;
@@ -86,9 +86,8 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     for (const candidate of extracted.decisions) {
       const title = clean(candidate.title, 400);
       const owner = clean(candidate.owner, 80) || "Meeting participants";
-      const key = normalize(title);
-      if (!title || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || decisionKeys.has(key)) continue;
-      decisionKeys.add(key);
+      if (!title || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, decisionTitles)) continue;
+      decisionTitles.push(title);
       const [decision] = await db.insert(decisions).values({
         id: crypto.randomUUID(),
         meetingId: meeting.id,
@@ -136,4 +135,23 @@ function clean(value: unknown, max: number) {
 
 function normalize(value: string) {
   return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function isNearDuplicate(candidate: string, existing: string[]) {
+  const candidateWords = meaningfulWords(candidate);
+  if (!candidateWords.size) return false;
+  return existing.some((title) => {
+    const existingWords = meaningfulWords(title);
+    if (!existingWords.size) return false;
+    const overlap = [...candidateWords].filter((word) => existingWords.has(word)).length;
+    const union = new Set([...candidateWords, ...existingWords]).size;
+    const jaccard = overlap / union;
+    const containment = overlap / Math.min(candidateWords.size, existingWords.size);
+    return jaccard >= 0.62 || containment >= 0.78;
+  });
+}
+
+function meaningfulWords(value: string) {
+  const ignored = new Set(["a", "an", "and", "at", "by", "for", "in", "of", "on", "the", "to", "with", "will"]);
+  return new Set(normalize(value).split(" ").filter((word) => word.length > 1 && !ignored.has(word)));
 }
