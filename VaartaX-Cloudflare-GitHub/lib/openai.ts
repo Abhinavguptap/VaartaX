@@ -37,11 +37,12 @@ export async function translateTranscriptToEnglish(content: string): Promise<str
         "Return only the corrected English transcript.",
       ].join(" "),
       prompt: cleanedContent,
-      maxOutputTokens: 500,
+      maxOutputTokens: 160,
+      contextTokens: 1024,
     });
   } catch (error) {
-    console.error("Transcript normalization failed; preserving original text:", error);
-    return cleanedContent;
+    console.error("Transcript normalization failed:", error);
+    throw new Error("English transcription is temporarily unavailable; VaartaX will retry this speech line");
   }
 }
 
@@ -96,7 +97,10 @@ export async function extractMeetingUpdates(input: {
   existingTasks: Array<{ title: string; assignee: string }>;
   existingDecisions: Array<{ title: string; decisionOwner: string }>;
 }): Promise<ExtractedMeetingUpdates> {
-  const record = JSON.stringify({ meeting: input.title, participants: input.participants, existingTasks: input.existingTasks, existingDecisions: input.existingDecisions, transcript: input.transcript.slice(-220) });
+  // A small rolling window is both faster on local CPUs and less likely to
+  // rediscover an old commitment. Existing outcomes are still included for
+  // semantic duplicate checks.
+  const record = JSON.stringify({ meeting: input.title, participants: input.participants, existingTasks: input.existingTasks.slice(-100), existingDecisions: input.existingDecisions.slice(-100), transcript: input.transcript.slice(-48) });
   const parsed = await localAiJson<ExtractedMeetingUpdates>({
     systemInstruction: [
       "You are VaartaX's real-time accountability extractor, acting like an experienced chief of staff.",
@@ -114,7 +118,8 @@ export async function extractMeetingUpdates(input: {
       "Confidence must reflect how explicit and unambiguous the commitment is.",
     ].join(" "),
     prompt: `Analyze this current meeting record:\n${record}`,
-    maxOutputTokens: 700,
+    maxOutputTokens: 450,
+    contextTokens: 2048,
     schema: extractionSchema,
   });
   return { tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [], decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [] };
@@ -133,17 +138,17 @@ function localAiConfig(): LocalAiConfig {
   };
 }
 
-async function localAiText(input: { systemInstruction: string; prompt: string; maxOutputTokens: number }): Promise<string> {
+async function localAiText(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; contextTokens?: number }): Promise<string> {
   return localAiChat(input);
 }
 
-async function localAiJson<T>(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; schema: Record<string, unknown> }): Promise<T> {
+async function localAiJson<T>(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; contextTokens?: number; schema: Record<string, unknown> }): Promise<T> {
   const text = await localAiChat(input);
   try { return JSON.parse(stripCodeFence(text)) as T; }
   catch { throw new Error("Local AI returned invalid structured data"); }
 }
 
-async function localAiChat(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; schema?: Record<string, unknown> }): Promise<string> {
+async function localAiChat(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; contextTokens?: number; schema?: Record<string, unknown> }): Promise<string> {
   const config = localAiConfig();
   const response = await fetch(`${config.baseUrl}/api/chat`, {
     method: "POST",
@@ -154,7 +159,7 @@ async function localAiChat(input: { systemInstruction: string; prompt: string; m
       messages: [{ role: "system", content: input.systemInstruction }, { role: "user", content: input.prompt }],
       ...(input.schema ? { format: input.schema } : {}),
       keep_alive: "30m",
-      options: { temperature: 0.1, num_predict: input.maxOutputTokens, num_ctx: 4096 },
+      options: { temperature: 0, num_predict: input.maxOutputTokens, num_ctx: input.contextTokens ?? 3072 },
     }),
   });
   if (!response.ok) throw await localAiHttpError(response, "Ollama request");
