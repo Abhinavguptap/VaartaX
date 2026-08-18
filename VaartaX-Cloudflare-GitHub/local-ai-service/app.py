@@ -42,7 +42,7 @@ async def warm_ollama() -> None:
     payload = {
         "model": model,
         "stream": False,
-        "keep_alive": "30m",
+        "keep_alive": "2h",
         "messages": [{"role": "user", "content": "Reply OK"}],
         "options": {"num_predict": 2, "num_ctx": 1024},
     }
@@ -61,7 +61,7 @@ async def warm_ollama() -> None:
 async def ollama_chat(payload: dict) -> JSONResponse:
     base_url = os.environ.get("OLLAMA_INTERNAL_URL", "http://ollama:11434").rstrip("/")
     try:
-        payload.setdefault("keep_alive", "30m")
+        payload.setdefault("keep_alive", "2h")
         async with ollama_slots:
             async with httpx.AsyncClient(timeout=240) as client:
                 response = await client.post(f"{base_url}/api/chat", json=payload)
