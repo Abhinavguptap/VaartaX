@@ -3,6 +3,7 @@ import { getDb } from "@/db";
 import { decisions, liveChatMessages, meetingSignals, meetings, participants, tasks, transcriptSegments, whiteboardStates } from "@/db/schema";
 import { getActor } from "@/lib/actor";
 import { sendTaskEmail } from "@/lib/email";
+import { translateTranscriptToEnglish } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
 export const dynamic = "force-dynamic";
@@ -307,9 +308,9 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       }
       const rawContent = clean(payload.content, 2_000);
       if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
-      // Save speech immediately. Live transcription must never wait for a
-      // cold or busy Ollama model; task/decision analysis runs afterward.
-      const content = rawContent;
+      // Store one clear English record regardless of the speaker's language.
+      const content = await translateTranscriptToEnglish(rawContent);
+      if (!content) return Response.json({ error: "No clear speech was detected" }, { status: 422 });
       const [segment] = await db.insert(transcriptSegments).values({
         id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id, speakerName: participant.displayName, content,
       }).returning();
