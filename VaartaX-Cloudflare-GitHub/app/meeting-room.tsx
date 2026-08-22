@@ -185,6 +185,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   // WebRTC track. Keep a synchronous privacy gate so muting disables both
   // paths before React state or a network update has time to settle.
   const micOnRef = useRef(true);
+  const cameraOnRef = useRef(true);
   const elapsedStart = useRef(0);
   const autoScheduledCount = useRef(0);
   const autoProcessedCount = useRef(0);
@@ -250,8 +251,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const playTone = async (frequencies: number[], duration = 0.42) => {
     const AudioContextClass = window.AudioContext;
     if (!AudioContextClass) return;
-    const tracks = localStream.current?.getAudioTracks() ?? [];
-    tracks.forEach((track) => { track.enabled = false; });
+    // The connecting tone is speaker output only. Never disable the outgoing
+    // microphone track while playing it; doing so can race with the user's
+    // pre-join mute choice and leave the room in a false muted state.
     const context = new AudioContextClass({ latencyHint: "interactive" });
     try {
       if (context.state === "suspended") await context.resume();
@@ -272,9 +274,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     } catch { /* Audio feedback is optional when a browser blocks playback. */ }
     finally {
       await context.close().catch(() => undefined);
-      // A participant may press Mute while the tone is playing. Never restore
-      // an older enabled state and accidentally reopen the outgoing mic.
-      tracks.forEach((track) => { if (track.readyState === "live") track.enabled = micOnRef.current; });
     }
   };
 
@@ -898,7 +897,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
           if (person.id !== participantId.current && participantId.current.localeCompare(person.id) < 0) await offerTo(person.id);
         }
         tick += 1;
-        if (tick % 4 === 0) void post({ action: "heartbeat", participantId: participantId.current, displayName, micOn, cameraOn });
+        if (tick % 4 === 0) void post({ action: "heartbeat", participantId: participantId.current, displayName, micOn: micOnRef.current, cameraOn: cameraOnRef.current });
       } catch {
         failedRoomPolls.current += 1;
         if (failedRoomPolls.current >= 3) setConnectionIssue(navigator.onLine ? "The meeting service is temporarily unreachable. Your call will retry automatically." : "Your internet connection was lost.");
@@ -990,10 +989,15 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
           else peer.addTrack(track, stream);
         }
       }
-      setCameraOn(true); setMicOn(true);
-      micOnRef.current = true;
+      const desiredMicOn = micOnRef.current;
+      const desiredCameraOn = cameraOnRef.current;
+      stream.getAudioTracks().forEach((track) => { track.enabled = desiredMicOn; });
+      stream.getVideoTracks().forEach((track) => { track.enabled = desiredCameraOn; });
+      setCameraOn(desiredCameraOn);
+      setMicOn(desiredMicOn);
     } catch {
       micOnRef.current = false;
+      cameraOnRef.current = false;
       setCameraOn(false); setMicOn(false); setNotice("Joined without camera or microphone. You can still use the live record.");
     }
   };
@@ -1035,8 +1039,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const toggleCamera = async () => {
     const tracks = localStream.current?.getVideoTracks() ?? [];
     if (!tracks.length) { await startMedia(); return; }
-    const next = !cameraOn; tracks.forEach((track) => { track.enabled = next; }); setCameraOn(next);
-    void post({ action: "media_state", participantId: participantId.current, micOn, cameraOn: next });
+    const next = !cameraOn;
+    cameraOnRef.current = next;
+    tracks.forEach((track) => { track.enabled = next; });
+    setCameraOn(next);
+    void post({ action: "media_state", participantId: participantId.current, micOn: micOnRef.current, cameraOn: next });
   };
   const toggleMic = async () => {
     const tracks = localStream.current?.getAudioTracks() ?? [];
@@ -1050,7 +1057,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       setInterim("");
     }
     setMicOn(next);
-    void post({ action: "media_state", participantId: participantId.current, micOn: next, cameraOn });
+    void post({ action: "media_state", participantId: participantId.current, micOn: next, cameraOn: cameraOnRef.current });
   };
 
   const acceptUnmuteRequest = async () => {
