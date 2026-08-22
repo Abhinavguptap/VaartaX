@@ -1,345 +1,157 @@
-"use client";
+import { and, asc, count, desc, eq } from "drizzle-orm";
+import { getDb } from "@/db";
+import { decisions, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
+import { requireActor } from "@/lib/actor";
+import { sendTaskEmail } from "@/lib/email";
+import { extractMeetingUpdates } from "@/lib/openai";
+import { routeError } from "@/lib/route-response";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import VaartaXBrand from "./vaartax-brand";
-import {
-  ArrowRight, Bot, CalendarClock, CalendarDays, Check, CheckCircle2, CheckSquare2, ChevronRight,
-  Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
-  RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
-  ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink,
-} from "lucide-react";
+const MIN_AUTOMATION_CONFIDENCE = 0.74;
 
-type View = "Overview" | "Meetings" | "Tasks" | "Decisions" | "Settings";
-type User = { email: string; displayName: string };
-type Meeting = {
-  id: string; title: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null;
-  status: string; inviteToken: string; roomCode: string; createdAt: string; role: "host" | "participant";
-};
-type Task = {
-  id: string; meetingId: string; title: string; assignee: string; assigneeEmail: string | null;
-  deadline: string | null; priority: string; status: string; emailStatus: string; createdAt: string;
-};
-type Decision = { id: string; meetingId: string; title: string; decisionOwner: string; createdAt: string };
-type Recording = { id: string; meetingId: string | null; fileName: string; contentType: string; sizeBytes: number; status: string; platform: string; errorMessage: string | null; createdAt: string };
-type Bootstrap = { actor: User; meetings: Meeting[]; tasks: Task[]; decisions: Decision[]; recordings: Recording[] };
+export async function POST(_request: Request, context: { params: Promise<{ token: string }> }) {
+  try {
+    const actor = await requireActor();
+    const { token } = await context.params;
+    const db = getDb();
+    const [meeting] = await db.select().from(meetings).where(and(eq(meetings.inviteToken, token), eq(meetings.ownerEmail, actor.email))).limit(1);
+    if (!meeting) return Response.json({ error: "Only the meeting owner can run AI automation" }, { status: 403 });
 
-const nav: Array<{ label: View; icon: typeof LayoutDashboard }> = [
-  { label: "Overview", icon: LayoutDashboard },
-  { label: "Meetings", icon: Video },
-  { label: "Tasks", icon: CheckSquare2 },
-  { label: "Decisions", icon: Gavel },
-  { label: "Settings", icon: Settings },
-];
+    const [{ segmentCount }] = await db.select({ segmentCount: count() }).from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id));
+    if (segmentCount <= meeting.aiProcessedSegmentCount) {
+      return Response.json({ createdTasks: [], createdDecisions: [], processedCount: segmentCount });
+    }
 
-export default function VaartaXApp({ user, signOutPath }: { user: User; signOutPath: string | null }) {
-  const [view, setView] = useState<View>("Overview");
-  const [data, setData] = useState<Bootstrap>({ actor: user, meetings: [], tasks: [], decisions: [], recordings: [] });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [mobileNav, setMobileNav] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [joinCodeOpen, setJoinCodeOpen] = useState(false);
-  const [created, setCreated] = useState<{ meeting: Meeting; inviteUrl: string } | null>(null);
-  const [toast, setToast] = useState("");
-  const [uploadOpen, setUploadOpen] = useState(false);
-  const [profileVersion, setProfileVersion] = useState(0);
-  const [theme, setTheme] = useState<"dark" | "light">(() => {
-    if (typeof window === "undefined") return "dark";
-    const saved = window.localStorage.getItem("vaartax-theme");
-    return saved === "light" || saved === "dark" ? saved : window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    const [recentTranscript, participantRows, taskRows, decisionRows] = await Promise.all([
+      db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(desc(transcriptSegments.createdAt)).limit(64),
+      db.select().from(participants).where(eq(participants.meetingId, meeting.id)).orderBy(asc(participants.joinedAt)).limit(100),
+      db.select().from(tasks).where(eq(tasks.meetingId, meeting.id)).orderBy(asc(tasks.createdAt)).limit(100),
+      db.select().from(decisions).where(eq(decisions.meetingId, meeting.id)).orderBy(asc(decisions.createdAt)).limit(100),
+    ]);
+    const newSegmentCount = Math.max(1, segmentCount - meeting.aiProcessedSegmentCount);
+    const transcript = recentTranscript.reverse().slice(-Math.min(64, newSegmentCount + 8));
+    const extracted = await extractMeetingUpdates({
+      title: meeting.title,
+      transcript,
+      participants: participantRows.map((participant) => ({ displayName: participant.displayName, email: participant.email })),
+      existingTasks: taskRows,
+      existingDecisions: decisionRows,
+    });
+
+    const taskTitles = taskRows.map((task) => task.title);
+    const decisionTitles = decisionRows.map((decision) => decision.title);
+    const createdTasks: Array<typeof tasks.$inferSelect> = [];
+    const createdDecisions: Array<typeof decisions.$inferSelect> = [];
+    const now = new Date().toISOString();
+
+    for (const candidate of extracted.tasks) {
+      const title = clean(candidate.title, 300);
+      const matchedAssignee = resolveAssignee(candidate.assignee, participantRows);
+      const assignee = matchedAssignee?.displayName ?? "";
+      if (!title || !assignee || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, taskTitles)) continue;
+      taskTitles.push(title);
+      const assigneeEmail = matchedAssignee?.email ?? null;
+      const proposedDeadline = clean(candidate.deadline, 80) || null;
+      const deadline = proposedDeadline && transcript.some((segment) => normalize(segment.content).includes(normalize(proposedDeadline))) ? proposedDeadline : null;
+      const taskId = crypto.randomUUID();
+      const [task] = await db.insert(tasks).values({
+        id: taskId,
+        meetingId: meeting.id,
+        ownerEmail: meeting.ownerEmail,
+        title,
+        assignee,
+        assigneeEmail,
+        deadline,
+        priority: "normal",
+        status: "open",
+        createdByName: "VaartaX AI",
+        sourceTimestamp: "AI live",
+        emailStatus: assigneeEmail ? "pending" : "not_requested",
+      }).returning();
+
+      let emailStatus = task.emailStatus;
+      if (assigneeEmail) {
+        emailStatus = await sendTaskEmail({
+          to: assigneeEmail,
+          assignee,
+          task: title,
+          deadline: task.deadline,
+          meetingTitle: meeting.title,
+          createdBy: "VaartaX AI",
+        });
+        await db.update(tasks).set({ emailStatus, updatedAt: now }).where(eq(tasks.id, taskId));
+      }
+      createdTasks.push({ ...task, emailStatus });
+    }
+
+    for (const candidate of extracted.decisions) {
+      const title = clean(candidate.title, 400);
+      const owner = clean(candidate.owner, 80) || "Meeting participants";
+      if (!title || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, decisionTitles)) continue;
+      decisionTitles.push(title);
+      const [decision] = await db.insert(decisions).values({
+        id: crypto.randomUUID(),
+        meetingId: meeting.id,
+        ownerEmail: meeting.ownerEmail,
+        title,
+        decisionOwner: owner,
+        createdByName: "VaartaX AI",
+        sourceTimestamp: "AI live",
+      }).returning();
+      createdDecisions.push(decision);
+    }
+
+    await db.update(meetings).set({ aiProcessedSegmentCount: segmentCount, updatedAt: now }).where(eq(meetings.id, meeting.id));
+    return Response.json({ createdTasks, createdDecisions, processedCount: segmentCount });
+  } catch (error) {
+    return routeError(error);
+  }
+}
+
+function resolveAssignee(assignee: string, participantRows: Array<typeof participants.$inferSelect>) {
+  const wanted = normalize(assignee);
+  const exact = participantRows.filter((participant) => normalize(participant.displayName) === wanted);
+  if (exact.length === 1) return exact[0];
+  const firstNameMatches = participantRows.filter((participant) => normalize(participant.displayName).split(" ")[0] === wanted);
+  return firstNameMatches.length === 1 ? firstNameMatches[0] : null;
+}
+
+function evidenceSupported(evidence: string, transcript: Array<{ content: string }>) {
+  const normalizedEvidence = normalize(clean(evidence, 500));
+  if (!normalizedEvidence) return false;
+  const evidenceWords = new Set(normalizedEvidence.split(" ").filter((word) => word.length > 2));
+  const evidenceWindows = transcript.flatMap((_, index) => [1, 2, 3].map((size) => transcript.slice(index, index + size).map((segment) => segment.content).join(" ")));
+  return evidenceWindows.some((content) => {
+    const normalizedSegment = normalize(content);
+    if (normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment)) return true;
+    const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
+    const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
+    return evidenceWords.size > 0 && overlap / evidenceWords.size >= 0.6;
   });
-
-  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
-  const toggleTheme = () => { const next = theme === "dark" ? "light" : "dark"; setTheme(next); document.documentElement.dataset.theme = next; window.localStorage.setItem("vaartax-theme", next); };
-
-  const load = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const response = await fetch("/api/bootstrap", { cache: "no-store" });
-      const body = await response.json() as Bootstrap & { error?: string };
-      if (!response.ok) throw new Error(body.error ?? "Could not load your workspace");
-      setData(body);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not load your workspace");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    const id = window.setTimeout(() => void load(), 0);
-    return () => window.clearTimeout(id);
-  }, []);
-  useEffect(() => {
-    if (!toast) return;
-    const id = window.setTimeout(() => setToast(""), 3200);
-    return () => window.clearTimeout(id);
-  }, [toast]);
-
-  const openTasks = data.tasks.filter((task) => task.status !== "completed");
-  const liveMeetings = data.meetings.filter((meeting) => meeting.status === "live");
-  const nextMeeting = [...data.meetings].filter((meeting) => meeting.status !== "ended").sort((a, b) => meetingTime(a) - meetingTime(b))[0];
-  const meetingName = useMemo(() => new Map(data.meetings.map((meeting) => [meeting.id, meeting.title])), [data.meetings]);
-
-  const toggleTask = async (task: Task) => {
-    const completed = task.status !== "completed";
-    setData((current) => ({ ...current, tasks: current.tasks.map((row) => row.id === task.id ? { ...row, status: completed ? "completed" : "open" } : row) }));
-    const response = await fetch(`/api/tasks/${encodeURIComponent(task.id)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ completed }) });
-    if (!response.ok) { setToast("Task update failed"); void load(); }
-  };
-
-  const copyInvite = async (meeting: Meeting) => {
-    const url = `${window.location.origin}/join/${meeting.inviteToken}`;
-    await navigator.clipboard?.writeText(url);
-    setToast("Secure invite link copied");
-  };
-
-  const openRoom = (meeting: Meeting) => { window.location.href = `/join/${meeting.inviteToken}`; };
-
-  return (
-    <main className="vx-shell">
-      <div className="vx-ambient ambient-left" /><div className="vx-ambient ambient-right" />
-      <aside className={`vx-sidebar ${mobileNav ? "is-open" : ""}`}>
-        <div className="vx-side-head"><VaartaXBrand priority /><button className="vx-icon mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={19} /></button></div>
-        <nav className="vx-nav" aria-label="Workspace navigation">
-          {nav.map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
-        </nav>
-        <div className="vx-profile">
-          <ProfileAvatar key={profileVersion} name={data.actor.displayName} version={profileVersion} />
-          <div><strong>{data.actor.displayName}</strong><small>{data.actor.email}</small></div>
-          {signOutPath ? <a href={signOutPath} aria-label="Sign out"><LogOut size={17} /></a> : null}
-        </div>
-      </aside>
-      {mobileNav ? <button className="vx-scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation" /> : null}
-
-      <section className="vx-workspace">
-        <header className="vx-topbar">
-          <div><button className="vx-icon mobile-only" onClick={() => setMobileNav(true)} aria-label="Open navigation"><Menu size={20} /></button><div><small>VaartaX workspace</small><strong>{view}</strong></div></div>
-          <div className="top-actions"><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button><button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
-        </header>
-
-        <div className="vx-content">
-          {loading ? <LoadingState /> : error ? <ErrorState message={error} retry={load} /> : view === "Overview" ? (
-            <Overview
-              name={data.actor.displayName}
-              email={data.actor.email}
-              meetings={data.meetings}
-              tasks={openTasks}
-              decisions={data.decisions}
-              liveCount={liveMeetings.length}
-              nextMeeting={nextMeeting}
-              onCreate={() => setCreateOpen(true)}
-              onJoin={openRoom}
-              onCopy={copyInvite}
-              onToggle={toggleTask}
-              meetingName={meetingName}
-              onNavigate={setView}
-            />
-          ) : view === "Meetings" ? (
-            <MeetingsView meetings={data.meetings} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onUpload={() => setUploadOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
-          ) : view === "Tasks" ? (
-            <TasksView tasks={data.tasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : view === "Decisions" ? (
-            <DecisionsView decisions={data.decisions} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
-        </div>
-      </section>
-
-      {createOpen ? <CreateMeetingModal onClose={() => setCreateOpen(false)} onCreated={(result) => { setCreateOpen(false); setCreated(result); setData((current) => ({ ...current, meetings: [result.meeting, ...current.meetings] })); }} /> : null}
-      {joinCodeOpen ? <JoinByCodeModal onClose={() => setJoinCodeOpen(false)} /> : null}
-      {created ? <ShareModal result={created} onClose={() => setCreated(null)} onEnter={() => openRoom(created.meeting)} onToast={setToast} /> : null}
-      {uploadOpen ? <UploadRecordingModal onClose={() => setUploadOpen(false)} onComplete={(message) => { setUploadOpen(false); setToast(message); void load(); }} /> : null}
-      {toast ? <div className="vx-toast"><CheckCircle2 size={17} /> {toast}</div> : null}
-    </main>
-  );
 }
 
-function Overview(props: {
-  name: string; email: string; meetings: Meeting[]; tasks: Task[]; decisions: Decision[]; liveCount: number; nextMeeting?: Meeting;
-  onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void;
-  onToggle: (task: Task) => void; meetingName: Map<string, string>;
-  onNavigate: (view: View) => void;
-}) {
-  const nextMeeting = props.nextMeeting;
-  return <div className="vx-page page-in">
-    <section className="vx-page-title"><div><span className="eyebrow"><Sparkles size={14} /> Live accountability</span><h1>Welcome, {firstName(props.name)}</h1><p>Your workspace only shows meetings and outcomes created by your signed-in account.</p></div><button className="btn btn-primary" onClick={props.onCreate}><Video size={18} /> Start or schedule</button></section>
-    <div className="vx-stats">
-      <Stat icon={Radio} label="Live now" value={String(props.liveCount)} note="Active meeting rooms" tone="purple" onClick={() => props.onNavigate("Meetings")} />
-      <Stat icon={CheckSquare2} label="Open tasks" value={String(props.tasks.length)} note="Created in real meetings" tone="coral" onClick={() => props.onNavigate("Tasks")} />
-      <Stat icon={Gavel} label="Decisions" value={String(props.decisions.length)} note="Recorded by participants" tone="blue" onClick={() => props.onNavigate("Decisions")} />
-    </div>
-    <div className="overview-grid">
-      <section className="vx-panel next-panel">
-        <PanelHead icon={CalendarClock} title="Next meeting" />
-        {nextMeeting ? <div className="next-meeting"><span className={`status ${nextMeeting.status}`}>{nextMeeting.status}</span><h2>{nextMeeting.title}</h2><p><Clock3 size={15} /> {formatMeetingTime(nextMeeting)}</p><code>{nextMeeting.roomCode}</code><div><button className="btn btn-primary" onClick={() => props.onJoin(nextMeeting)}><Video size={16} /> Join room</button><button className="btn btn-glass" onClick={() => props.onCopy(nextMeeting)}><Copy size={16} /> Copy link</button></div></div> : <Empty icon={CalendarDays} title="No meetings yet" text="Start an instant room or schedule your first meeting." action="Create meeting" onAction={props.onCreate} />}
-      </section>
-      <section className="vx-panel flow-panel">
-        <PanelHead icon={Bot} title="Meeting intelligence" />
-        <div className="flow-steps"><span><Radio />Live transcript</span><i /><span><CheckSquare2 />Action items</span><i /><span><Gavel />Decisions</span><i /><span><Bot />AI answers</span></div>
-        <p>Open any meeting room to capture the discussion and ask the meeting chatbot about the live record.</p>
-      </section>
-    </div>
-    <MeetingCalendar meetings={props.meetings} onOpen={props.onJoin} />
-    <RecentActionItems tasks={props.tasks} decisions={props.decisions} user={{ displayName: props.name, email: props.email }} onToggle={props.onToggle} meetingName={props.meetingName} />
-  </div>;
+function clean(value: unknown, max: number) {
+  return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
 }
 
-function RecentActionItems({ tasks, decisions, user, onToggle, meetingName }: { tasks: Task[]; decisions: Decision[]; user: User; onToggle: (task: Task) => void; meetingName: Map<string, string> }) {
-  const [kind, setKind] = useState<"tasks" | "decisions">("tasks");
-  const [scope, setScope] = useState<"all" | "mine" | "teammates">("all");
-  const myName = user.displayName.trim().toLowerCase(); const myEmail = user.email.trim().toLowerCase();
-  const visibleTasks = tasks.filter((task) => { const mine = task.assigneeEmail?.toLowerCase() === myEmail || task.assignee.trim().toLowerCase() === myName; return scope === "all" || (scope === "mine" ? mine : !mine); }).slice(0, 6);
-  const visibleDecisions = decisions.filter((decision) => { const mine = decision.decisionOwner.trim().toLowerCase() === myName; return scope === "all" || (scope === "mine" ? mine : !mine); }).slice(0, 6);
-  return <section className="vx-panel recent-actions"><div className="recent-actions-head"><PanelHead icon={kind === "tasks" ? CheckSquare2 : Gavel} title="Recent action items" /><div className="action-filters"><label><span>Type</span><select value={kind} onChange={(event) => { setKind(event.target.value as "tasks" | "decisions"); setScope("all"); }}><option value="tasks">Tasks</option><option value="decisions">Decisions</option></select></label><label><span>Ownership</span><select value={scope} onChange={(event) => setScope(event.target.value as "all" | "mine" | "teammates")}><option value="all">All {kind}</option><option value="mine">My {kind}</option><option value="teammates">Assigned to teammates</option></select></label></div></div>{kind === "tasks" ? (visibleTasks.length ? <TaskList tasks={visibleTasks} onToggle={onToggle} meetingName={meetingName} /> : <Empty icon={CheckSquare2} title={`No ${scope === "mine" ? "tasks assigned to you" : scope === "teammates" ? "tasks assigned to teammates" : "tasks"}`} text="Tasks matching this filter will appear here." />) : (visibleDecisions.length ? <div className="decision-list compact-decisions">{visibleDecisions.map((decision) => <article className="decision-row" key={decision.id}><span><Gavel size={17} /></span><div><small>{meetingName.get(decision.meetingId) ?? "Meeting"}</small><h2>{decision.title}</h2><p>Decision owner: {decision.decisionOwner} · {formatDate(decision.createdAt)}</p></div></article>)}</div> : <Empty icon={Gavel} title={`No ${scope === "mine" ? "decisions owned by you" : scope === "teammates" ? "decisions assigned to teammates" : "decisions"}`} text="Decisions matching this filter will appear here." />)}</section>;
+function normalize(value: string) {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-function MeetingsView({ meetings, recordings, onCreate, onUpload, onJoin, onCopy }: { meetings: Meeting[]; recordings: Recording[]; onCreate: () => void; onUpload: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
-  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Your rooms & recordings</span><h1>Meetings</h1><p>Host or join live rooms, or import recordings from any meeting platform.</p></div><div className="page-title-actions"><button className="btn btn-glass" onClick={onUpload}><UploadCloud size={17} /> Upload recording</button><button className="btn btn-primary" onClick={onCreate}><Plus size={17} /> New meeting</button></div></section>{meetings.length ? <div className="meeting-cards">{meetings.map((meeting) => <article className="meeting-tile vx-panel" key={meeting.id}><div><span className={`status ${meeting.status}`}><i /> {meeting.status}</span><span className={`role-badge ${meeting.role}`}>{meeting.role}</span><code>{meeting.roomCode}</code></div><span className="meeting-symbol"><Video size={23} /></span><h2>{meeting.title}</h2><p><Clock3 size={15} /> {formatMeetingTime(meeting)}</p><div><button className="btn btn-primary" onClick={() => onJoin(meeting)}>Open room <ArrowRight size={15} /></button><button className="vx-icon" onClick={() => onCopy(meeting)} aria-label={`Copy invite for ${meeting.title}`}><Link2 size={17} /></button></div></article>)}</div> : <section className="vx-panel"><Empty icon={Video} title="Your meeting list is empty" text="Create an instant room, schedule one, or upload a recording." action="Create meeting" onAction={onCreate} /></section>}<section className="vx-panel recordings-panel"><PanelHead icon={FileVideo} title="Uploaded recordings" />{recordings.length ? <div className="recording-list">{recordings.map((recording) => <article key={recording.id}><span><FileVideo size={18} /></span><div><strong>{recording.fileName}</strong><small>{recording.platform} · {formatBytes(recording.sizeBytes)} · {formatDate(recording.createdAt)}</small>{recording.errorMessage ? <p>{recording.errorMessage}</p> : null}</div><em className={`processing-state ${recording.status}`}>{recording.status.replaceAll("_", " ")}</em></article>)}</div> : <Empty icon={UploadCloud} title="No recordings uploaded" text="Upload Zoom, Teams, Google Meet, Webex, or another audio/video recording. Local Whisper and Ollama will create the transcript, tasks, and decisions automatically." action="Upload recording" onAction={onUpload} />}</section></div>;
+function isNearDuplicate(candidate: string, existing: string[]) {
+  const candidateWords = meaningfulWords(candidate);
+  if (!candidateWords.size) return false;
+  return existing.some((title) => {
+    const existingWords = meaningfulWords(title);
+    if (!existingWords.size) return false;
+    const overlap = [...candidateWords].filter((word) => existingWords.has(word)).length;
+    const union = new Set([...candidateWords, ...existingWords]).size;
+    const jaccard = overlap / union;
+    const containment = overlap / Math.min(candidateWords.size, existingWords.size);
+    return jaccard >= 0.62 || containment >= 0.78;
+  });
 }
 
-function TasksView({ tasks, onToggle, meetingName, emptyAction }: { tasks: Task[]; onToggle: (task: Task) => void; meetingName: Map<string, string>; emptyAction: () => void }) {
-  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Accountability</span><h1>Tasks</h1><p>Only action items created by real participants in your meetings.</p></div></section><section className="vx-panel">{tasks.length ? <TaskList tasks={tasks} onToggle={onToggle} meetingName={meetingName} /> : <Empty icon={CheckSquare2} title="No tasks created" text="Create action items live inside a meeting room." action="Start a meeting" onAction={emptyAction} />}</section></div>;
+function meaningfulWords(value: string) {
+  const ignored = new Set(["a", "an", "and", "at", "by", "for", "in", "of", "on", "the", "to", "with", "will"]);
+  return new Set(normalize(value).split(" ").filter((word) => word.length > 1 && !ignored.has(word)));
 }
-
-function DecisionsView({ decisions, meetingName, emptyAction }: { decisions: Decision[]; meetingName: Map<string, string>; emptyAction: () => void }) {
-  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Decision record</span><h1>Decisions</h1><p>A clean log of decisions entered during your meetings.</p></div></section>{decisions.length ? <div className="decision-list">{decisions.map((decision) => <article className="decision-row vx-panel" key={decision.id}><span><Gavel size={19} /></span><div><small>{meetingName.get(decision.meetingId) ?? "Meeting"}</small><h2>{decision.title}</h2><p>Recorded by {decision.decisionOwner} · {formatDate(decision.createdAt)}</p></div></article>)}</div> : <section className="vx-panel"><Empty icon={Gavel} title="No decisions recorded" text="Participants can log decisions live in a meeting room." action="Start a meeting" onAction={emptyAction} /></section>}</div>;
-}
-
-function SettingsView({ user, signOutPath, onProfileChanged }: { user: User; signOutPath: string | null; onProfileChanged: () => void }) {
-  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Account & security</span><h1>Settings</h1><p>Identity, integrations, and data controls for your VaartaX account.</p></div></section><div className="settings-grid"><ProfilePictureSettings user={user} onChanged={onProfileChanged} /><section className="vx-panel settings-card"><div className="setting-icon"><UserRound size={21} /></div><div><small>Signed-in account</small><h2>{user.displayName}</h2><p>{user.email}</p></div>{signOutPath ? <a className="btn btn-glass" href={signOutPath}>Sign out</a> : null}</section><section className="vx-panel integration-card"><div className="setting-icon"><Puzzle size={21} /></div><div><small>Plugin and app integrations</small><h2>Use VaartaX with your existing meeting platform</h2><p>Import recordings from Microsoft Teams, Google Meet, Zoom, Webex, or any other platform now. Live in-meeting plugins require provider OAuth credentials and marketplace approval.</p><div className="integration-platforms"><span>Microsoft Teams</span><span>Google Meet</span><span>Zoom</span><span>Other apps</span></div></div><a className="btn btn-glass" href="#integration-roadmap" onClick={(event) => { event.preventDefault(); window.alert("The VaartaX integration layer is ready for provider registration. Next: create Microsoft, Google, and Zoom developer apps, add OAuth credentials, then submit each plugin for marketplace review."); }}><ExternalLink size={15} /> Integration requirements</a></section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Private application storage</small><h2>Account-scoped records</h2><p>Meeting records and AI outputs are kept in the private database. Recording files use private object storage with non-identifying paths.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Live-room protection</small><h2>Signed participant sessions</h2><p>Invite links are high-entropy and each joined participant receives a separate secret session credential for meeting controls.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><Bot size={21} /></div><div><small>AI processing disclosure</small><h2>Self-hosted Ollama and Whisper</h2><p>Core meeting context and recordings are sent through your protected local AI gateway. The optional live translated-voice preview uses Gemini only when explicitly enabled.</p></div></section></div></div>;
-}
-
-function ProfileAvatar({ name, version = 0 }: { name: string; version?: number }) {
-  const [failed, setFailed] = useState(false);
-  return <span className="profile-initials profile-avatar">{!failed ? <img src={`/api/profile-picture?v=${version}`} alt={`${name} profile`} onError={() => setFailed(true)} /> : initials(name)}</span>;
-}
-
-function ProfilePictureSettings({ user, onChanged }: { user: User; onChanged: () => void }) {
-  const [version, setVersion] = useState(0); const [saving, setSaving] = useState(false); const [message, setMessage] = useState("");
-  const upload = async (file: File | null) => {
-    if (!file) return; setSaving(true); setMessage("");
-    try { const form = new FormData(); form.append("picture", file); const response = await fetch("/api/profile-picture", { method: "POST", body: form }); const body = await response.json() as { error?: string }; if (!response.ok) throw new Error(body.error ?? "Upload failed"); setVersion((value) => value + 1); onChanged(); setMessage("Profile picture updated."); }
-    catch (cause) { setMessage(cause instanceof Error ? cause.message : "Profile picture could not be uploaded."); }
-    finally { setSaving(false); }
-  };
-  const remove = async () => { setSaving(true); await fetch("/api/profile-picture", { method: "DELETE" }); setVersion((value) => value + 1); onChanged(); setMessage("Profile picture removed."); setSaving(false); };
-  return <section className="vx-panel settings-card profile-picture-card"><ProfileAvatar key={version} name={user.displayName} version={version} /><div><small>Profile picture</small><h2>{user.displayName}</h2><p>JPG, PNG, or WebP · maximum 5 MB</p>{message ? <em>{message}</em> : null}</div><div className="profile-picture-actions"><label className="btn btn-primary compact"><ImageUp size={15} /> {saving ? "Saving…" : "Upload picture"}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={saving} onChange={(event) => void upload(event.target.files?.[0] ?? null)} /></label><button className="btn btn-glass compact" disabled={saving} onClick={() => void remove()}>Remove</button></div></section>;
-}
-
-function TaskList({ tasks, onToggle, meetingName }: { tasks: Task[]; onToggle: (task: Task) => void; meetingName: Map<string, string> }) {
-  return <div className="task-list">{tasks.map((task) => <article className={task.status === "completed" ? "completed" : ""} key={task.id}><button className="task-check" onClick={() => onToggle(task)} aria-label={`${task.status === "completed" ? "Reopen" : "Complete"} ${task.title}`}>{task.status === "completed" ? <Check size={13} /> : null}</button><div><strong>{task.title}</strong><small>{meetingName.get(task.meetingId) ?? "Meeting"}</small></div><span className="task-assignee">{task.assignee}</span><span className="task-deadline">{task.deadline || "No deadline"}</span><span className={`email-state ${task.emailStatus}`}>{task.emailStatus === "sent" ? "Emailed" : task.assigneeEmail ? "Email pending" : "No email"}</span></article>)}</div>;
-}
-
-function JoinByCodeModal({ onClose }: { onClose: () => void }) {
-  const [code, setCode] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!code.trim()) return;
-    setSubmitting(true); setError("");
-    try {
-      const response = await fetch(`/api/meetings/lookup?code=${encodeURIComponent(code.trim())}`);
-      const raw = await response.text();
-      const body = raw ? JSON.parse(raw) as { inviteToken?: string; error?: string } : {};
-      if (!response.ok || !body.inviteToken) throw new Error(body.error ?? "No meeting found with that code");
-      window.location.href = `/join/${body.inviteToken}`;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "No meeting found with that code");
-      setSubmitting(false);
-    }
-  };
-  return <Modal title="Join with a meeting code" subtitle="Enter the room code shown to the host, e.g. VTX-425078." onClose={onClose}>
-    <form className="create-form" onSubmit={submit}>
-      <label>Meeting code
-        <input
-          value={code}
-          onChange={(event) => setCode(event.target.value.toUpperCase())}
-          placeholder="VTX-425078"
-          autoFocus
-          maxLength={12}
-        />
-      </label>
-      {error ? <p className="form-error">{error}</p> : null}
-      <button className="btn btn-primary full" disabled={submitting || !code.trim()}>
-        {submitting ? <LoaderCircle className="spin" size={17} /> : <Hash size={17} />}
-        {submitting ? "Looking up room…" : "Join meeting"}
-      </button>
-    </form>
-  </Modal>;
-}
-
-function CreateMeetingModal({ onClose, onCreated }: { onClose: () => void; onCreated: (result: { meeting: Meeting; inviteUrl: string }) => void }) {
-  const [mode, setMode] = useState<"instant" | "scheduled">("instant");
-  const [title, setTitle] = useState("");
-  const [scheduledDate, setScheduledDate] = useState("");
-  const [scheduledTime, setScheduledTime] = useState("");
-  const [participantEmails, setParticipantEmails] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-  const submit = async (event: FormEvent) => {
-    event.preventDefault(); setSubmitting(true); setError("");
-    try {
-      const participantEmailsList = participantEmails.split(/[\n,;]/).map((email) => email.trim()).filter(Boolean);
-      const localScheduledAt = mode === "scheduled" ? new Date(`${scheduledDate}T${scheduledTime}`) : null;
-      if (localScheduledAt && Number.isNaN(localScheduledAt.getTime())) throw new Error("Choose a valid local date and time");
-      const response = await fetch("/api/meetings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title, mode, scheduledAt: localScheduledAt?.toISOString() ?? null, participantEmails: participantEmailsList }) });
-      const body = await response.json() as { meeting: Meeting; inviteUrl: string; error?: string };
-      if (!response.ok) throw new Error(body.error ?? "Meeting could not be created");
-      onCreated({ ...body, meeting: { ...body.meeting, role: "host" } });
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Meeting could not be created"); } finally { setSubmitting(false); }
-  };
-  return <Modal title="Create a meeting" subtitle="Start now or reserve a secure room for later." onClose={onClose}><form className="create-form" onSubmit={submit}><div className="mode-switch"><button type="button" className={mode === "instant" ? "active" : ""} onClick={() => setMode("instant")}><Radio size={18} /><span><strong>Instant</strong><small>Open the room now</small></span></button><button type="button" className={mode === "scheduled" ? "active" : ""} onClick={() => setMode("scheduled")}><CalendarClock size={18} /><span><strong>Scheduled</strong><small>Choose date and time</small></span></button></div><label>Meeting title<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Weekly planning" autoFocus required maxLength={140} /></label>{mode === "scheduled" ? <><ScheduleDateTimeChart date={scheduledDate} time={scheduledTime} onDate={setScheduledDate} onTime={setScheduledTime} /><label>Participant emails <small>one per line or comma-separated</small><textarea value={participantEmails} onChange={(event) => setParticipantEmails(event.target.value)} placeholder="person@company.com, another@company.com" /></label><p className="field-note">VaartaX schedules each reminder email for 30 minutes before the meeting.</p></> : null}<div className="security-callout"><ShieldCheck size={18} /><span><strong>Secure room link</strong><small>A high-entropy invite link will be created for participants.</small></span></div>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={submitting || (mode === "scheduled" && (!scheduledDate || !scheduledTime))}>{submitting ? <LoaderCircle className="spin" size={17} /> : <Video size={17} />}{submitting ? "Creating…" : mode === "instant" ? "Create and enter" : "Schedule meeting"}</button></form></Modal>;
-}
-
-function ScheduleDateTimeChart({ date, time, onDate, onTime }: { date: string; time: string; onDate: (value: string) => void; onTime: (value: string) => void }) {
-  const [month, setMonth] = useState(() => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); });
-  const year = month.getFullYear(); const monthIndex = month.getMonth(); const offset = new Date(year, monthIndex, 1).getDay(); const dayCount = new Date(year, monthIndex + 1, 0).getDate();
-  const today = localDateValue(new Date());
-  const days = Array.from({ length: 42 }, (_, index) => { const day = index - offset + 1; return day >= 1 && day <= dayCount ? day : null; });
-  const selectedLabel = date ? new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" }).format(new Date(`${date}T12:00:00`)) : "Choose a date";
-  const slots = ["09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00"];
-  return <section className="schedule-chart"><div className="schedule-row"><div className="schedule-row-title"><CalendarDays size={17} /><span><strong>Meeting date</strong><small>{selectedLabel}</small></span></div><div className="date-chart"><header><button type="button" className="vx-icon" onClick={() => setMonth(new Date(year, monthIndex - 1, 1))} aria-label="Previous scheduling month"><ChevronLeft size={16} /></button><strong>{new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(month)}</strong><button type="button" className="vx-icon" onClick={() => setMonth(new Date(year, monthIndex + 1, 1))} aria-label="Next scheduling month"><ChevronRight size={16} /></button></header><div>{["S", "M", "T", "W", "T", "F", "S"].map((label, index) => <small key={`${label}-${index}`}>{label}</small>)}{days.map((day, index) => { const value = day ? `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}` : ""; const disabled = !day || value < today; return <button type="button" key={index} disabled={disabled} className={value === date ? "selected" : ""} onClick={() => onDate(value)}>{day ?? ""}</button>; })}</div></div></div><div className="schedule-row time-row"><div className="schedule-row-title"><Clock3 size={17} /><span><strong>Meeting time</strong><small>{time ? formatTimeChoice(time) : "Choose a time"}</small></span></div><div className="time-chart">{slots.map((slot) => <button type="button" key={slot} className={time === slot ? "selected" : ""} onClick={() => onTime(slot)}>{formatTimeChoice(slot)}</button>)}</div><label className="custom-time">Custom time<input type="time" value={time} onChange={(event) => onTime(event.target.value)} step="300" /></label></div></section>;
-}
-
-function MeetingCalendar({ meetings, onOpen }: { meetings: Meeting[]; onOpen: (meeting: Meeting) => void }) {
-  const [cursor, setCursor] = useState(() => { const value = new Date(); return new Date(value.getFullYear(), value.getMonth(), 1); });
-  const year = cursor.getFullYear(); const month = cursor.getMonth();
-  const firstOffset = new Date(year, month, 1).getDay(); const days = new Date(year, month + 1, 0).getDate();
-  const cells = Array.from({ length: 42 }, (_, index) => { const day = index - firstOffset + 1; return day >= 1 && day <= days ? day : null; });
-  const scheduled = meetings.filter((meeting) => meeting.scheduledAt && meeting.status !== "ended");
-  const onDate = (day: number) => scheduled.filter((meeting) => { const date = new Date(meeting.scheduledAt!); return date.getFullYear() === year && date.getMonth() === month && date.getDate() === day; });
-  return <section className="vx-panel meeting-calendar"><div className="calendar-head"><PanelHead icon={CalendarDays} title="Upcoming meetings" /><div><button className="vx-icon" onClick={() => setCursor(new Date(year, month - 1, 1))} aria-label="Previous month"><ChevronLeft size={17} /></button><strong>{new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(cursor)}</strong><button className="vx-icon" onClick={() => setCursor(new Date(year, month + 1, 1))} aria-label="Next month"><ChevronRight size={17} /></button></div></div><div className="calendar-legend"><span className="host"><i /> Hosting</span><span className="participant"><i /> Participating</span></div><div className="calendar-grid">{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((label) => <small className="weekday" key={label}>{label}</small>)}{cells.map((day, index) => <div className={`calendar-day ${day ? "" : "empty"}`} key={index}>{day ? <><b>{day}</b>{onDate(day).map((meeting) => <button className={meeting.role} key={meeting.id} onClick={() => onOpen(meeting)} title={`${meeting.title} · ${formatMeetingTime(meeting)}`}><i />{meeting.title}</button>)}</> : null}</div>)}</div></section>;
-}
-
-function UploadRecordingModal({ onClose, onComplete }: { onClose: () => void; onComplete: (message: string) => void }) {
-  const [title, setTitle] = useState(""); const [platform, setPlatform] = useState("zoom"); const [file, setFile] = useState<File | null>(null); const [submitting, setSubmitting] = useState(false); const [error, setError] = useState("");
-  const submit = async (event: FormEvent) => { event.preventDefault(); if (!file) return; setSubmitting(true); setError(""); try { const form = new FormData(); form.append("file", file); form.append("title", title); form.append("platform", platform); const response = await fetch("/api/recordings", { method: "POST", body: form }); const body = await response.json() as { counts?: { transcript: number; tasks: number; decisions: number }; warning?: string; error?: string }; if (!response.ok) throw new Error(body.error ?? "Recording upload failed"); onComplete(body.counts ? `AI created ${body.counts.transcript} transcript segments, ${body.counts.tasks} tasks and ${body.counts.decisions} decisions.` : body.warning ?? "Recording uploaded and queued for AI processing."); } catch (cause) { setError(cause instanceof Error ? cause.message : "Recording upload failed"); setSubmitting(false); } };
-  return <Modal title="Upload a meeting recording" subtitle="VaartaX uses local Whisper and Ollama to create the transcript, tasks, and decisions automatically." onClose={onClose}><form className="create-form upload-form" onSubmit={submit}><label>Meeting title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={140} placeholder="Defaults to the recording filename" /></label><label>Recording platform<select value={platform} onChange={(event) => setPlatform(event.target.value)}><option value="zoom">Zoom</option><option value="microsoft teams">Microsoft Teams</option><option value="google meet">Google Meet</option><option value="webex">Cisco Webex</option><option value="nic vc">NIC VC</option><option value="other">Other platform</option></select></label><label className="file-drop"><UploadCloud size={25} /><strong>{file ? file.name : "Choose an audio or video recording"}</strong><small>{file ? formatBytes(file.size) : "MP4, WebM, MP3, WAV, M4A and common formats · up to 100 MB"}</small><input type="file" accept="audio/*,video/*,.mp4,.webm,.mp3,.wav,.m4a,.mov" onChange={(event) => setFile(event.target.files?.[0] ?? null)} required /></label>{error ? <p className="form-error">{error}</p> : null}<div className="security-callout"><Sparkles size={17} /><div><strong>Automatic AI processing</strong><small>The upload is stored privately, then local Whisper transcribes it and Ollama extracts only explicit tasks and confirmed decisions.</small></div></div><button className="btn btn-primary full" disabled={submitting || !file}>{submitting ? <><LoaderCircle className="spin" size={17} /> Uploading and processing…</> : <><UploadCloud size={17} /> Upload & process with AI</>}</button></form></Modal>;
-}
-
-function ShareModal({ result, onClose, onEnter, onToast }: { result: { meeting: Meeting; inviteUrl: string }; onClose: () => void; onEnter: () => void; onToast: (message: string) => void }) {
-  const copy = async () => { await navigator.clipboard?.writeText(result.inviteUrl); onToast("Secure invite link copied"); };
-  const copyCode = async () => { await navigator.clipboard?.writeText(result.meeting.roomCode); onToast("Meeting code copied"); };
-  const subject = `Join my VaartaX meeting: ${result.meeting.title}`;
-  const body = `You're invited to join "${result.meeting.title}" on VaartaX.\n\nJoin link: ${result.inviteUrl}\nMeeting code: ${result.meeting.roomCode}`;
-  const mailtoHref = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  const gmailHref = `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  return <Modal title={result.meeting.status === "live" ? "Your room is live" : "Meeting scheduled"} subtitle="Share this link with anyone you want in the meeting." onClose={onClose}><div className="share-room"><span className="room-ready-icon"><CheckCircle2 size={28} /></span><h3>{result.meeting.title}</h3><div className="room-code-row"><code>{result.meeting.roomCode}</code><button className="vx-icon" onClick={copyCode} aria-label="Copy meeting code"><Copy size={16} /></button></div><label>Public invite link<div><input readOnly value={result.inviteUrl} /><button className="vx-icon" onClick={copy}><Copy size={17} /></button></div></label><div className="invite-email-row"><a className="btn btn-glass" href={mailtoHref}><Mail size={16} /> Email invite</a><a className="btn btn-glass" href={gmailHref} target="_blank" rel="noreferrer"><Mail size={16} /> Open in Gmail</a></div><p><ShieldCheck size={15} /> Anyone with this unguessable link can join. Your dashboard remains account-protected.</p><button className="btn btn-primary full" onClick={onEnter}><Video size={17} /> Enter meeting room</button></div></Modal>;
-}
-
-function Modal({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: React.ReactNode }) { return <div className="modal-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}><section className="vx-modal" role="dialog" aria-modal="true"><header><div><h2>{title}</h2><p>{subtitle}</p></div><button className="vx-icon" onClick={onClose} aria-label="Close"><X size={18} /></button></header>{children}</section></div>; }
-function Stat({ icon: Icon, label, value, note, tone, onClick }: { icon: typeof Radio; label: string; value: string; note: string; tone: string; onClick: () => void }) { return <button className={`stat-tile vx-panel ${tone}`} onClick={onClick}><span><Icon size={20} /></span><div><small>{label}</small><strong>{value}</strong><p>{note}</p></div><ChevronRight size={17} /></button>; }
-function PanelHead({ icon: Icon, title }: { icon: typeof Radio; title: string }) { return <div className="panel-head"><span><Icon size={18} /></span><h2>{title}</h2></div>; }
-function Empty({ icon: Icon, title, text, action, onAction }: { icon: typeof Radio; title: string; text: string; action?: string; onAction?: () => void }) { return <div className="empty-state"><span><Icon size={24} /></span><h3>{title}</h3><p>{text}</p>{action && onAction ? <button className="btn btn-glass" onClick={onAction}>{action} <ArrowRight size={15} /></button> : null}</div>; }
-function LoadingState() { return <div className="loading-state"><LoaderCircle className="spin" size={28} /><p>Opening your secure workspace…</p></div>; }
-function ErrorState({ message, retry }: { message: string; retry: () => void }) { return <div className="loading-state error"><ShieldCheck size={28} /><h2>Workspace unavailable</h2><p>{message}</p><button className="btn btn-primary" onClick={retry}>Try again</button></div>; }
-function initials(name: string) { return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "VX"; }
-function firstName(name: string) { return name.includes("@") ? "there" : name.split(/\s+/)[0] || "there"; }
-function meetingTime(meeting: Meeting) { return new Date(meeting.scheduledAt ?? meeting.startedAt ?? meeting.createdAt).getTime(); }
-function formatMeetingTime(meeting: Meeting) { const value = meeting.scheduledAt ?? meeting.startedAt ?? meeting.createdAt; return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)); }
-function formatDate(value: string) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value)); }
-function formatBytes(value: number) { if (value < 1024 * 1024) return `${Math.max(1, Math.round(value / 1024))} KB`; return `${(value / (1024 * 1024)).toFixed(1)} MB`; }
-function localDateValue(value: Date) { const offset = value.getTimezoneOffset() * 60_000; return new Date(value.getTime() - offset).toISOString().slice(0, 10); }
-function formatTimeChoice(value: string) { const [hours, minutes] = value.split(":").map(Number); if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return value; const suffix = hours >= 12 ? "PM" : "AM"; const hour = hours % 12 || 12; return `${hour}:${String(minutes).padStart(2, "0")} ${suffix}`; }
