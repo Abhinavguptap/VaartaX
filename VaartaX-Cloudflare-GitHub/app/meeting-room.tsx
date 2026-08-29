@@ -132,19 +132,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [translationInputText, setTranslationInputText] = useState("");
   const [translationOutputText, setTranslationOutputText] = useState("");
   const [livePanelOpen, setLivePanelOpen] = useState(true);
-  const [controlsVisible, setControlsVisible] = useState(true);
-  const hideControlsTimer = useRef<number | null>(null);
-  const showControls = () => {
-    setControlsVisible(true);
-    if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current);
-    hideControlsTimer.current = window.setTimeout(() => setControlsVisible(false), 2600);
-  };
-  useEffect(() => {
-    showControls();
-    return () => { if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -1470,7 +1457,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     {translationOpen ? <LiveTranslationPopover enabled={translationEnabled} status={translationStatus} language={targetLanguage} speakerCount={translationSpeakerCount} onLanguage={(language) => { setTargetLanguage(language); if (translationEnabled) void startLiveTranslation(language); }} onToggle={() => translationEnabled ? stopLiveTranslation() : void startLiveTranslation()} onClose={() => setTranslationOpen(false)} /> : null}
     {mediaRequest ? <div className="media-request">{mediaRequest === "mic" ? <Mic size={19} /> : <Camera size={19} />}<div><strong>{mediaRequest === "mic" ? "The host asked you to unmute" : "The host asked you to switch on your camera"}</strong><small>{mediaRequest === "mic" ? "Your microphone stays off until you approve." : "Your camera stays off until you approve."}</small></div><button className="btn btn-primary compact" onClick={() => void (mediaRequest === "mic" ? acceptUnmuteRequest() : acceptCameraRequest())}>{mediaRequest === "mic" ? "Unmute" : "Camera on"}</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline media request"><X size={17} /></button></div> : null}
     <div className={`meeting-body ${livePanelOpen ? "" : "panel-collapsed"}`}>
-      <section className="video-stage" onMouseMove={showControls}>
+      <section className="video-stage">
         <div className={`meeting-media-layout ${hasPinnedFocus ? "focus-mode" : hasAnyShare ? "focus-mode share-mode" : ""}`}>
           {hasPinnedFocus ? (
             <>
@@ -1512,7 +1499,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
-        <div className={`call-controls ${controlsVisible ? "" : "is-hidden"}`} onMouseEnter={showControls}><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><div className="secondary-call-controls" aria-label="Additional meeting controls"><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}</div><button className="hangup" onClick={() => setEndDialogOpen(true)} aria-label={room.canHost ? "Open end meeting options" : "Leave meeting"}><PhoneOff size={20} /></button></div>
+        <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><div className="secondary-call-controls" aria-label="Additional meeting controls"><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}</div><button className="hangup" onClick={() => setEndDialogOpen(true)} aria-label={room.canHost ? "Open end meeting options" : "Leave meeting"}><PhoneOff size={20} /></button></div>
         <button
           className={`live-panel-toggle ${livePanelOpen ? "is-open" : ""}`}
           onClick={() => setLivePanelOpen((value) => !value)}
