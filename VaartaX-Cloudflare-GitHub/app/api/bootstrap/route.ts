@@ -30,12 +30,26 @@ export async function GET() {
       ? or(eq(meetings.ownerEmail, actor.email), inArray(meetings.id, participantMeetingIds))
       : eq(meetings.ownerEmail, actor.email);
 
-    const [meetingRows, taskRows, decisionRows, recordingRows] = await Promise.all([
+    const taskWhere = participantMeetingIds.length
+      ? or(eq(tasks.ownerEmail, actor.email), eq(tasks.assigneeEmail, actor.email), inArray(tasks.meetingId, participantMeetingIds))
+      : or(eq(tasks.ownerEmail, actor.email), eq(tasks.assigneeEmail, actor.email));
+
+    const [meetingRows, taskCandidates, decisionRows, recordingRows] = await Promise.all([
       db.select().from(meetings).where(meetingWhere).orderBy(desc(meetings.createdAt)).limit(100),
-      db.select().from(tasks).where(eq(tasks.ownerEmail, actor.email)).orderBy(asc(tasks.createdAt)).limit(200),
+      db.select().from(tasks).where(taskWhere).orderBy(asc(tasks.createdAt)).limit(200),
       db.select().from(decisions).where(eq(decisions.ownerEmail, actor.email)).orderBy(desc(decisions.createdAt)).limit(200),
       db.select().from(recordings).where(eq(recordings.ownerEmail, actor.email)).orderBy(desc(recordings.createdAt)).limit(100),
     ]);
+
+    const actorName = normalizeIdentity(actor.displayName);
+    const actorFirstName = actorName.split(" ")[0] ?? "";
+    const actorEmail = normalizeIdentity(actor.email);
+    const taskRows = taskCandidates.filter((task) => {
+      const assigneeEmail = normalizeIdentity(task.assigneeEmail ?? "");
+      if (assigneeEmail) return assigneeEmail === actorEmail;
+      const assignee = normalizeIdentity(task.assignee);
+      return Boolean(assignee && (assignee === actorName || assignee === actorFirstName));
+    });
 
     return Response.json({
       actor,
@@ -47,4 +61,8 @@ export async function GET() {
   } catch (error) {
     return routeError(error);
   }
+}
+
+function normalizeIdentity(value: string) {
+  return value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
 }
