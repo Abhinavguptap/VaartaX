@@ -122,7 +122,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .vx-page-title { display: flex; align-items: flex-end; justify-content: space-between; gap: 30px; padding: 5px 1px 4px; }
 .vx-page-title h1 { margin: 8px 0 6px; font-size: 32px; letter-spacing: -.04em; }.vx-page-title p { margin: 0; color: var(--muted); font-size: 13px; }
 .vx-panel { border: 1px solid var(--line); background: linear-gradient(145deg, rgba(30,23,54,.78), rgba(17,13,31,.76)); border-radius: 19px; box-shadow: 0 20px 50px rgba(0,0,0,.14), inset 0 1px rgba(255,255,255,.035); }
-.vx-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
+.vx-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
 .stat-tile { width:100%; min-height: 118px; padding: 20px; display: flex; align-items: center; gap: 16px; position: relative; overflow: hidden; color:inherit; text-align:left; cursor:pointer; }
 .stat-tile::after { content: ""; width: 110px; height: 110px; border-radius: 50%; position: absolute; right: -55px; top: -50px; background: currentColor; opacity: .055; filter: blur(2px); }
 .stat-tile > span { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 14px; background: rgba(255,255,255,.055); border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 25%, transparent); }.stat-tile > div { flex: 1; }.stat-tile small { color: #938aa3; }.stat-tile strong { display: block; font-size: 27px; margin: 3px 0 0; color: var(--text); }.stat-tile p { margin: 2px 0 0; color: #746c82; font-size: 11px; }.stat-tile > svg { color: #675f76; }.stat-tile.purple { color: var(--purple); }.stat-tile.coral { color: var(--coral); }.stat-tile.blue { color: var(--blue); }
