@@ -25,7 +25,8 @@ type Bootstrap = { actor: User; meetings: Meeting[]; tasks: Task[]; decisions: D
 
 const nav: Array<{ label: View; icon: typeof LayoutDashboard }> = [
   { label: "Overview", icon: LayoutDashboard },
-  { label: "Decisions", icon: Gavel },
+  { label: "Meetings", icon: Video },
+  { label: "Tasks", icon: CheckSquare2 },
   { label: "Settings", icon: Settings },
 ];
 
@@ -75,7 +76,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const openTasks = data.tasks.filter((task) => task.status !== "completed");
+  const assignedOpenTasks = data.tasks.filter((task) => task.status !== "completed" && isTaskAssignedToUser(task, data.actor));
   const liveMeetings = data.meetings.filter((meeting) => meeting.status === "live");
   const nextMeeting = [...data.meetings].filter((meeting) => meeting.status !== "ended").sort((a, b) => meetingTime(a) - meetingTime(b))[0];
   const meetingName = useMemo(() => new Map(data.meetings.map((meeting) => [meeting.id, meeting.title])), [data.meetings]);
@@ -121,24 +122,20 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
           {loading ? <LoadingState /> : error ? <ErrorState message={error} retry={load} /> : view === "Overview" ? (
             <Overview
               name={data.actor.displayName}
-              email={data.actor.email}
               meetings={data.meetings}
-              tasks={openTasks}
-              decisions={data.decisions}
+              tasks={assignedOpenTasks}
               liveCount={liveMeetings.length}
               nextMeeting={nextMeeting}
               onCreate={() => setCreateOpen(true)}
               onUpload={() => setUploadOpen(true)}
               onJoin={openRoom}
               onCopy={copyInvite}
-              onToggle={toggleTask}
-              meetingName={meetingName}
               onNavigate={setView}
             />
           ) : view === "Meetings" ? (
             <MeetingsView meetings={data.meetings} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
-            <TasksView tasks={data.tasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
+            <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
           ) : view === "Decisions" ? (
             <DecisionsView decisions={data.decisions} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
           ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
@@ -155,9 +152,8 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
 }
 
 function Overview(props: {
-  name: string; email: string; meetings: Meeting[]; tasks: Task[]; decisions: Decision[]; liveCount: number; nextMeeting?: Meeting;
+  name: string; meetings: Meeting[]; tasks: Task[]; liveCount: number; nextMeeting?: Meeting;
   onCreate: () => void; onUpload: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void;
-  onToggle: (task: Task) => void; meetingName: Map<string, string>;
   onNavigate: (view: View) => void;
 }) {
   const nextMeeting = props.nextMeeting;
@@ -165,8 +161,7 @@ function Overview(props: {
     <section className="vx-page-title"><div><span className="eyebrow"><Sparkles size={14} /> Live accountability</span><h1>Welcome, {firstName(props.name)}</h1><p>Your workspace only shows meetings and outcomes created by your signed-in account.</p></div><div className="page-title-actions"><button className="btn btn-glass" onClick={props.onUpload}><UploadCloud size={18} /> Upload recording</button><button className="btn btn-primary" onClick={props.onCreate}><Video size={18} /> Start or schedule</button></div></section>
     <div className="vx-stats">
       <Stat icon={Radio} label="Live now" value={String(props.liveCount)} note="Active meeting rooms" tone="purple" onClick={() => props.onNavigate("Meetings")} />
-      <Stat icon={CheckSquare2} label="Open tasks" value={String(props.tasks.length)} note="Created in real meetings" tone="coral" onClick={() => props.onNavigate("Tasks")} />
-      <Stat icon={Gavel} label="Decisions" value={String(props.decisions.length)} note="Recorded by participants" tone="blue" onClick={() => props.onNavigate("Decisions")} />
+      <Stat icon={CheckSquare2} label="Open tasks" value={String(props.tasks.length)} note="Assigned to you" tone="coral" onClick={() => props.onNavigate("Tasks")} />
     </div>
     <div className="overview-grid">
       <section className="vx-panel next-panel">
@@ -180,17 +175,7 @@ function Overview(props: {
       </section>
     </div>
     <MeetingCalendar meetings={props.meetings} onOpen={props.onJoin} />
-    <RecentActionItems tasks={props.tasks} decisions={props.decisions} user={{ displayName: props.name, email: props.email }} onToggle={props.onToggle} meetingName={props.meetingName} />
   </div>;
-}
-
-function RecentActionItems({ tasks, decisions, user, onToggle, meetingName }: { tasks: Task[]; decisions: Decision[]; user: User; onToggle: (task: Task) => void; meetingName: Map<string, string> }) {
-  const [kind, setKind] = useState<"tasks" | "decisions">("tasks");
-  const [scope, setScope] = useState<"all" | "mine" | "teammates">("all");
-  const myName = user.displayName.trim().toLowerCase(); const myEmail = user.email.trim().toLowerCase();
-  const visibleTasks = tasks.filter((task) => { const mine = task.assigneeEmail?.toLowerCase() === myEmail || task.assignee.trim().toLowerCase() === myName; return scope === "all" || (scope === "mine" ? mine : !mine); }).slice(0, 6);
-  const visibleDecisions = decisions.filter((decision) => { const mine = decision.decisionOwner.trim().toLowerCase() === myName; return scope === "all" || (scope === "mine" ? mine : !mine); }).slice(0, 6);
-  return <section className="vx-panel recent-actions"><div className="recent-actions-head"><PanelHead icon={kind === "tasks" ? CheckSquare2 : Gavel} title="Recent action items" /><div className="action-filters"><label><span>Type</span><select value={kind} onChange={(event) => { setKind(event.target.value as "tasks" | "decisions"); setScope("all"); }}><option value="tasks">Tasks</option><option value="decisions">Decisions</option></select></label><label><span>Ownership</span><select value={scope} onChange={(event) => setScope(event.target.value as "all" | "mine" | "teammates")}><option value="all">All {kind}</option><option value="mine">My {kind}</option><option value="teammates">Assigned to teammates</option></select></label></div></div>{kind === "tasks" ? (visibleTasks.length ? <TaskList tasks={visibleTasks} onToggle={onToggle} meetingName={meetingName} /> : <Empty icon={CheckSquare2} title={`No ${scope === "mine" ? "tasks assigned to you" : scope === "teammates" ? "tasks assigned to teammates" : "tasks"}`} text="Tasks matching this filter will appear here." />) : (visibleDecisions.length ? <div className="decision-list compact-decisions">{visibleDecisions.map((decision) => <article className="decision-row" key={decision.id}><span><Gavel size={17} /></span><div><small>{meetingName.get(decision.meetingId) ?? "Meeting"}</small><h2>{decision.title}</h2><p>Decision owner: {decision.decisionOwner} · {formatDate(decision.createdAt)}</p></div></article>)}</div> : <Empty icon={Gavel} title={`No ${scope === "mine" ? "decisions owned by you" : scope === "teammates" ? "decisions assigned to teammates" : "decisions"}`} text="Decisions matching this filter will appear here." />)}</section>;
 }
 
 function MeetingsView({ meetings, recordings, onCreate, onJoin, onCopy }: { meetings: Meeting[]; recordings: Recording[]; onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
@@ -198,7 +183,7 @@ function MeetingsView({ meetings, recordings, onCreate, onJoin, onCopy }: { meet
 }
 
 function TasksView({ tasks, onToggle, meetingName, emptyAction }: { tasks: Task[]; onToggle: (task: Task) => void; meetingName: Map<string, string>; emptyAction: () => void }) {
-  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Accountability</span><h1>Tasks</h1><p>Only action items created by real participants in your meetings.</p></div></section><section className="vx-panel">{tasks.length ? <TaskList tasks={tasks} onToggle={onToggle} meetingName={meetingName} /> : <Empty icon={CheckSquare2} title="No tasks created" text="Create action items live inside a meeting room." action="Start a meeting" onAction={emptyAction} />}</section></div>;
+  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">My accountability</span><h1>Open tasks</h1><p>Only incomplete tasks assigned to your signed-in account.</p></div></section><section className="vx-panel">{tasks.length ? <TaskList tasks={tasks} onToggle={onToggle} meetingName={meetingName} /> : <Empty icon={CheckSquare2} title="No open tasks assigned to you" text="Tasks assigned to your name or verified email will appear here." action="Start a meeting" onAction={emptyAction} />}</section></div>;
 }
 
 function DecisionsView({ decisions, meetingName, emptyAction }: { decisions: Decision[]; meetingName: Map<string, string>; emptyAction: () => void }) {
@@ -340,5 +325,15 @@ function meetingTime(meeting: Meeting) { return new Date(meeting.scheduledAt ?? 
 function formatMeetingTime(meeting: Meeting) { const value = meeting.scheduledAt ?? meeting.startedAt ?? meeting.createdAt; return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)); }
 function formatDate(value: string) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value)); }
 function formatBytes(value: number) { if (value < 1024 * 1024) return `${Math.max(1, Math.round(value / 1024))} KB`; return `${(value / (1024 * 1024)).toFixed(1)} MB`; }
+function normalizeIdentity(value: string) { return value.trim().toLocaleLowerCase().replace(/\s+/g, " "); }
+function isTaskAssignedToUser(task: Task, user: User) {
+  const userEmail = normalizeIdentity(user.email);
+  const taskEmail = normalizeIdentity(task.assigneeEmail ?? "");
+  if (taskEmail) return taskEmail === userEmail;
+  const userName = normalizeIdentity(user.displayName);
+  const assignee = normalizeIdentity(task.assignee);
+  const firstName = userName.split(" ")[0] ?? "";
+  return Boolean(assignee && (assignee === userName || assignee === firstName));
+}
 function localDateValue(value: Date) { const offset = value.getTimezoneOffset() * 60_000; return new Date(value.getTime() - offset).toISOString().slice(0, 10); }
 function formatTimeChoice(value: string) { const [hours, minutes] = value.split(":").map(Number); if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return value; const suffix = hours >= 12 ? "PM" : "AM"; const hour = hours % 12 || 12; return `${hour}:${String(minutes).padStart(2, "0")} ${suffix}`; }
