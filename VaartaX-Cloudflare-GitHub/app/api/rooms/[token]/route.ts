@@ -34,6 +34,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       signalRows,
       handSignalRows,
       presenceSignalRows,
+      outcomeManagerSignalRows,
       chatRows,
       whiteboardRow,
       actor,
@@ -60,6 +61,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         : Promise.resolve([]),
       db.select({ fromParticipantId: meetingSignals.fromParticipantId, signalType: meetingSignals.signalType }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), inArray(meetingSignals.signalType, ["raise_hand", "lower_hand"]))).orderBy(desc(meetingSignals.createdAt)).limit(500),
       db.select({ fromParticipantId: meetingSignals.fromParticipantId, signalType: meetingSignals.signalType }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), inArray(meetingSignals.signalType, ["participant_away", "participant_back"]))).orderBy(desc(meetingSignals.createdAt)).limit(500),
+      db.select({ payload: meetingSignals.payload, signalType: meetingSignals.signalType }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meeting.id), eq(meetingSignals.toParticipantId, "room_outcome_manager"))).orderBy(desc(meetingSignals.createdAt)).limit(1),
       db.select().from(liveChatMessages).where(eq(liveChatMessages.meetingId, meeting.id)).orderBy(asc(liveChatMessages.createdAt)).limit(250),
       db.select().from(whiteboardStates).where(eq(whiteboardStates.meetingId, meeting.id)).limit(1),
       getActor(),
@@ -69,6 +71,10 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
     handSignalRows.reverse().forEach((signal) => raisedHands.set(signal.fromParticipantId, signal.signalType === "raise_hand"));
     const awayParticipants = new Map<string, boolean>();
     presenceSignalRows.reverse().forEach((signal) => awayParticipants.set(signal.fromParticipantId, signal.signalType === "participant_away"));
+    const assignedOutcomeManagerId = outcomeManagerSignalRows[0]?.signalType === "outcome_manager_assigned"
+      ? parseOutcomeManagerId(outcomeManagerSignalRows[0]?.payload)
+      : null;
+    const outcomeManagerId = assignedOutcomeManagerId && participantRows.some((row) => row.id === assignedOutcomeManagerId && row.admissionStatus === "admitted") ? assignedOutcomeManagerId : null;
 
     return Response.json({
       meeting: publicMeeting(meeting),
@@ -76,11 +82,12 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         ...participant,
         admissionStatus,
         isHost: email === meeting.ownerEmail,
+        isOutcomeManager: participant.id === outcomeManagerId,
         handRaised: raisedHands.get(participant.id) === true,
         away: awayParticipants.get(participant.id) === true,
       })),
       waitingParticipants: actor?.email === meeting.ownerEmail
-        ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail, handRaised: false, away: false }))
+        ? participantRows.filter((row) => row.admissionStatus === "pending").map(({ email, ...participant }) => ({ ...participant, isHost: email === meeting.ownerEmail, isOutcomeManager: false, handRaised: false, away: false }))
         : [],
       admissionStatus: participantId ? participantRows.find((row) => row.id === participantId)?.admissionStatus ?? null : null,
       entryPolicy,
@@ -92,6 +99,9 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       whiteboard: whiteboardRow[0] ? { active: whiteboardRow[0].active, strokes: parseStrokes(whiteboardRow[0].strokesJson), updatedByName: whiteboardRow[0].updatedByName } : { active: false, strokes: [], updatedByName: null },
       canUseAi: Boolean(actor),
       canHost: actor?.email === meeting.ownerEmail,
+      outcomeManagerId,
+      outcomeManagerRequired: outcomeManagerSignalRows[0]?.signalType === "outcome_manager_cleared" || Boolean(assignedOutcomeManagerId && !outcomeManagerId),
+      canManageOutcomes: actor?.email === meeting.ownerEmail || (canReceiveSignals && participantId === outcomeManagerId),
       viewer: actor ? { displayName: actor.displayName, email: actor.email } : null,
       serverTime: new Date().toISOString(),
     });
@@ -187,10 +197,24 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       return Response.json({ ok: true });
     }
 
+    if (action === "assign_outcome_manager") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail) return Response.json({ error: "Only the host can assign the Outcome Manager" }, { status: 403 });
+      const targetId = safeId(payload.targetParticipantId);
+      if (!targetId || targetId === participant.id) return Response.json({ error: "Choose another active participant" }, { status: 400 });
+      const [target] = await db.select({ id: participants.id, displayName: participants.displayName, email: participants.email }).from(participants).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id), eq(participants.admissionStatus, "admitted"))).limit(1);
+      if (!target || target.email === meeting.ownerEmail) return Response.json({ error: "Choose an active participant other than the host" }, { status: 400 });
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_outcome_manager", signalType: "outcome_manager_assigned", payload: JSON.stringify({ participantId: target.id, displayName: target.displayName }), createdAt: now });
+      return Response.json({ ok: true, outcomeManagerId: target.id, displayName: target.displayName });
+    }
+
     if (action === "leave") {
       const currentClaim = await latestScreenShareClaim(meeting.id);
       if (currentClaim?.signalType === "screen_share_claim" && currentClaim.fromParticipantId === participant.id) {
         await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_screen_share", signalType: "screen_share_release", payload: "{}", createdAt: now });
+      }
+      if (await latestOutcomeManagerId(meeting.id) === participant.id) {
+        await clearOutcomeManager(meeting.id, participant.id, now);
       }
       await db.delete(participants).where(and(eq(participants.id, participant.id), eq(participants.meetingId, meeting.id)));
       return Response.json({ ok: true });
@@ -292,6 +316,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       const [target] = await db.select({ id: participants.id }).from(participants).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id))).limit(1);
       if (!target) return Response.json({ error: "Participant is no longer in this meeting" }, { status: 404 });
       await db.update(participants).set({ admissionStatus: "removed", micOn: false, cameraOn: false, lastSeenAt: now }).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id)));
+      if (await latestOutcomeManagerId(meeting.id) === targetId) await clearOutcomeManager(meeting.id, participant.id, now);
       await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: targetId, signalType: "host_removed", payload: "{}", createdAt: now });
       const currentClaim = await latestScreenShareClaim(meeting.id);
       if (currentClaim?.signalType === "screen_share_claim" && currentClaim.fromParticipantId === targetId) {
@@ -318,6 +343,8 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     }
 
     if (action === "task") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail && await latestOutcomeManagerId(meeting.id) !== participant.id) return Response.json({ error: "Only the host or current Outcome Manager can create meeting tasks" }, { status: 403 });
       const title = clean(payload.title, 300);
       const assignee = clean(payload.assignee, 80);
       const assigneeEmail = clean(payload.assigneeEmail, 180).toLowerCase() || null;
@@ -348,6 +375,8 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     }
 
     if (action === "decision") {
+      const actor = await getActor();
+      if (actor?.email !== meeting.ownerEmail && await latestOutcomeManagerId(meeting.id) !== participant.id) return Response.json({ error: "Only the host or current Outcome Manager can record decisions" }, { status: 403 });
       const title = clean(payload.title, 400);
       const decisionOwner = clean(payload.decisionOwner, 80) || participant.displayName;
       if (!title) return Response.json({ error: "Decision text is required" }, { status: 400 });
@@ -406,6 +435,19 @@ async function findMeeting(token: string) {
 
 async function latestScreenShareClaim(meetingId: string) {
   return (await getDb().select({ signalType: meetingSignals.signalType, fromParticipantId: meetingSignals.fromParticipantId }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meetingId), inArray(meetingSignals.signalType, ["screen_share_claim", "screen_share_release"]))).orderBy(desc(meetingSignals.createdAt)).limit(1))[0] ?? null;
+}
+
+async function latestOutcomeManagerId(meetingId: string) {
+  const [row] = await getDb().select({ signalType: meetingSignals.signalType, payload: meetingSignals.payload }).from(meetingSignals).where(and(eq(meetingSignals.meetingId, meetingId), eq(meetingSignals.toParticipantId, "room_outcome_manager"))).orderBy(desc(meetingSignals.createdAt)).limit(1);
+  return row?.signalType === "outcome_manager_assigned" ? parseOutcomeManagerId(row.payload) : null;
+}
+
+async function clearOutcomeManager(meetingId: string, fromParticipantId: string, createdAt: string) {
+  await getDb().insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId, fromParticipantId, toParticipantId: "room_outcome_manager", signalType: "outcome_manager_cleared", payload: "{}", createdAt });
+}
+
+function parseOutcomeManagerId(payload: string | undefined) {
+  try { return safeId((JSON.parse(payload ?? "{}") as { participantId?: unknown }).participantId) || null; } catch { return null; }
 }
 
 type EntryMediaSetting = "participant" | "off" | "request_on";
