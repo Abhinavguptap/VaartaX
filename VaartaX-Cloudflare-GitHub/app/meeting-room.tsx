@@ -12,7 +12,7 @@ import {
   MessageCircle, PenLine, Trash2, X,
   SlidersHorizontal, UserCog, Languages, PanelRightClose, PanelRightOpen,
   Search, BarChart3, Sun, Moon, Hand, Coffee, Gamepad2, LogOut,
-  WifiOff, RefreshCw, ZoomIn, ZoomOut, Maximize2,
+  WifiOff, RefreshCw, ZoomIn, ZoomOut, Maximize2, Award,
 } from "lucide-react";
 
 type Meeting = { id: string; title: string; roomCode: string; status: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null };
@@ -26,6 +26,7 @@ type Participant = {
   handRaised: boolean;
   away: boolean;
   isHost: boolean;
+  isOutcomeManager: boolean;
   admissionStatus?: "pending" | "admitted";
 };
 type Segment = { id: string; participantId: string; speakerName: string; content: string; createdAt: string };
@@ -36,7 +37,7 @@ type LiveMessage = { id: string; participantId: string; senderName: string; cont
 type EntryMediaSetting = "participant" | "off" | "request_on";
 type EntryPolicy = { microphone: EntryMediaSetting; camera: EntryMediaSetting };
 type WhiteboardStroke = { id: string; color: string; width: number; points: Array<{ x: number; y: number }> };
-type RoomData = { meeting: Meeting; participants: Participant[]; waitingParticipants: Participant[]; admissionStatus: "pending" | "admitted" | "removed" | null; entryPolicy: EntryPolicy; transcript: Segment[]; tasks: RoomTask[]; decisions: RoomDecision[]; signals: Signal[]; liveChat: LiveMessage[]; whiteboard: { active: boolean; strokes: WhiteboardStroke[]; updatedByName: string | null }; canUseAi: boolean; canHost: boolean; viewer: { displayName: string; email: string } | null; serverTime: string };
+type RoomData = { meeting: Meeting; participants: Participant[]; waitingParticipants: Participant[]; admissionStatus: "pending" | "admitted" | "removed" | null; entryPolicy: EntryPolicy; transcript: Segment[]; tasks: RoomTask[]; decisions: RoomDecision[]; signals: Signal[]; liveChat: LiveMessage[]; whiteboard: { active: boolean; strokes: WhiteboardStroke[]; updatedByName: string | null }; canUseAi: boolean; canHost: boolean; outcomeManagerId: string | null; outcomeManagerRequired: boolean; canManageOutcomes: boolean; viewer: { displayName: string; email: string } | null; serverTime: string };
 type Tab = "transcript" | "decisions" | "chat" | "ai";
 type SpeechResultEvent = { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> };
 type SpeechErrorEvent = { error: string };
@@ -1360,8 +1361,16 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     const person = room?.participants.find((participant) => participant.id === targetParticipantId);
     if (!person || !window.confirm(`Remove ${person.displayName} from this meeting?`)) return;
     await post({ action: "remove_participant", participantId: participantId.current, targetParticipantId });
-    setRoom((current) => current ? { ...current, participants: current.participants.filter((participant) => participant.id !== targetParticipantId) } : current);
+    setRoom((current) => current ? { ...current, participants: current.participants.filter((participant) => participant.id !== targetParticipantId), outcomeManagerId: current.outcomeManagerId === targetParticipantId ? null : current.outcomeManagerId, outcomeManagerRequired: current.outcomeManagerId === targetParticipantId || current.outcomeManagerRequired } : current);
     setNotice(`${person.displayName} was removed from the meeting.`);
+  };
+
+  const assignOutcomeManager = async (targetParticipantId: string) => {
+    const person = room?.participants.find((participant) => participant.id === targetParticipantId);
+    if (!person || person.isHost || person.isOutcomeManager) return;
+    const result = await post<{ outcomeManagerId: string; displayName: string }>({ action: "assign_outcome_manager", participantId: participantId.current, targetParticipantId });
+    setRoom((current) => current ? { ...current, outcomeManagerId: result.outcomeManagerId, outcomeManagerRequired: false, participants: current.participants.map((participant) => ({ ...participant, isOutcomeManager: participant.id === result.outcomeManagerId })) } : current);
+    setNotice(`${result.displayName} is now the Outcome Manager.`);
   };
 
   const retryRoomConnection = async () => {
@@ -1450,10 +1459,12 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     currentParticipantId={currentParticipantId}
     canHost={room.canHost}
     onAllowTalk={allowParticipantToTalk}
+    onAssignOutcomeManager={assignOutcomeManager}
     onClose={() => setParticipantsOpen(false)}
   />
 ) : null}
     {room.canHost && raisedHands.length ? <section className="raised-hands-alert"><header><Hand size={17} /><strong>{raisedHands.length} raised hand{raisedHands.length === 1 ? "" : "s"}</strong></header>{raisedHands.map((person) => <button key={person.id} onClick={() => void allowParticipantToTalk(person.id)}><span>{initials(person.displayName)}</span><strong>{person.displayName}</strong><em>Allow to speak</em></button>)}</section> : null}
+    {room.canHost && room.outcomeManagerRequired ? <button className="outcome-manager-required" onClick={() => setParticipantsOpen(true)}><Award size={17} /><span><strong>Outcome Manager left</strong><small>Choose a replacement from Participants.</small></span></button> : null}
     {translationOpen ? <LiveTranslationPopover enabled={translationEnabled} status={translationStatus} language={targetLanguage} speakerCount={translationSpeakerCount} onLanguage={(language) => { setTargetLanguage(language); if (translationEnabled) void startLiveTranslation(language); }} onToggle={() => translationEnabled ? stopLiveTranslation() : void startLiveTranslation()} onClose={() => setTranslationOpen(false)} /> : null}
     {mediaRequest ? <div className="media-request">{mediaRequest === "mic" ? <Mic size={19} /> : <Camera size={19} />}<div><strong>{mediaRequest === "mic" ? "The host asked you to unmute" : "The host asked you to switch on your camera"}</strong><small>{mediaRequest === "mic" ? "Your microphone stays off until you approve." : "Your camera stays off until you approve."}</small></div><button className="btn btn-primary compact" onClick={() => void (mediaRequest === "mic" ? acceptUnmuteRequest() : acceptCameraRequest())}>{mediaRequest === "mic" ? "Unmute" : "Camera on"}</button><button className="vx-icon" onClick={() => setMediaRequest(null)} aria-label="Decline media request"><X size={17} /></button></div> : null}
     <div className={`meeting-body ${livePanelOpen ? "" : "panel-collapsed"}`}>
@@ -1513,7 +1524,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         <aside className="live-panel">
           <nav>{(["transcript", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
           {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} search={transcriptSearch} setSearch={setTranscriptSearch} /> : null}
-          {tab === "decisions" ? <DecisionPanel decisions={room.decisions} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); setNotice("Decision recorded"); }} /> : null}
+          {tab === "decisions" ? <DecisionPanel decisions={room.decisions} canCreate={room.canManageOutcomes} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); setNotice("Decision recorded"); }} /> : null}
           {tab === "chat" ? <LiveChatPanel messages={room.liveChat} currentParticipantId={currentParticipantId} value={chatMessage} setValue={setChatMessage} onSend={sendChat} onSendContent={sendChatContent} /> : null}
           {tab === "ai" ? <AiPanel enabled={room.canUseAi} endpoint={`${endpoint}/ai`} /> : null}
         </aside>
@@ -1645,10 +1656,10 @@ function TaskPanel({ tasks, onCreate }: { tasks: RoomTask[]; onCreate: (payload:
   return <section className="panel-content"><header><div><h2>Live tasks</h2><p>AI creates and emails clear commitments automatically</p></div></header><form className="live-form" onSubmit={submit}><label>Action item<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs to happen?" required /></label><div className="split-fields"><label>Assignee<input value={assignee} onChange={(event) => setAssignee(event.target.value)} placeholder="Real name" required /></label><label>Deadline<input value={deadline} onChange={(event) => setDeadline(event.target.value)} placeholder="Friday, 5 PM" /></label></div><label>Assignee email <small>optional</small><input type="email" value={assigneeEmail} onChange={(event) => setAssigneeEmail(event.target.value)} placeholder="name@company.com" /></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create task{assigneeEmail ? " & send email" : ""}</button></form><div className="live-list">{tasks.length ? tasks.map((task) => <article key={task.id}><span className="live-check"><CheckSquare2 size={16} /></span><div><strong>{task.title}{task.createdByName === "VaartaX AI" ? <em className="ai-created"><Sparkles size={10} /> AI created</em> : null}</strong><p>{task.assignee}{task.deadline ? ` · ${task.deadline}` : ""}</p><small className={`email-state ${task.emailStatus}`}>{task.emailStatus === "sent" ? "Email sent automatically" : task.assigneeEmail ? "Email waiting for provider setup" : "Saved; no verified assignee email"}</small></div></article>) : <EmptyLive icon={CheckSquare2} title="No live tasks" text="AI will add explicit commitments automatically, or you can create one manually." />}</div></section>;
 }
 
-function DecisionPanel({ decisions, onCreate }: { decisions: RoomDecision[]; onCreate: (payload: Record<string, string>) => Promise<void> }) {
+function DecisionPanel({ decisions, canCreate, onCreate }: { decisions: RoomDecision[]; canCreate: boolean; onCreate: (payload: Record<string, string>) => Promise<void> }) {
   const [title, setTitle] = useState(""); const [owner, setOwner] = useState(""); const [saving, setSaving] = useState(false); const [error, setError] = useState("");
   const submit = async (event: FormEvent) => { event.preventDefault(); setSaving(true); setError(""); try { await onCreate({ title, decisionOwner: owner }); setTitle(""); setOwner(""); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not record decision"); } finally { setSaving(false); } };
-  return <section className="panel-content"><header><div><h2>Live decisions</h2><p>AI records confirmed group decisions automatically</p></div></header><form className="live-form" onSubmit={submit}><label>Decision<textarea value={title} onChange={(event) => setTitle(event.target.value)} placeholder="The team agreed to…" required /></label><label>Decision owner <small>optional</small><input value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="Defaults to creator" /></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Gavel size={16} />} Record decision</button></form><div className="live-list decisions">{decisions.length ? decisions.map((decision) => <article key={decision.id}><span className="decision-live-icon"><Gavel size={16} /></span><div><strong>{decision.title}{decision.createdByName === "VaartaX AI" ? <em className="ai-created"><Sparkles size={10} /> AI recorded</em> : null}</strong><p>Decision owner: {decision.decisionOwner}</p></div></article>) : <EmptyLive icon={Gavel} title="No decisions yet" text="AI will record a decision when the transcript contains clear agreement." />}</div></section>;
+  return <section className="panel-content"><header><div><h2>Live decisions</h2><p>{canCreate ? "You can review and record meeting outcomes" : "The host or Outcome Manager records meeting outcomes"}</p></div></header>{canCreate ? <form className="live-form" onSubmit={submit}><label>Decision<textarea value={title} onChange={(event) => setTitle(event.target.value)} placeholder="The team agreed to…" required /></label><label>Decision owner <small>optional</small><input value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="Defaults to creator" /></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Gavel size={16} />} Record decision</button></form> : <div className="outcome-manager-readonly"><Award size={16} /><span><strong>View-only outcomes</strong><small>The host can appoint you as Outcome Manager.</small></span></div>}<div className="live-list decisions">{decisions.length ? decisions.map((decision) => <article key={decision.id}><span className="decision-live-icon"><Gavel size={16} /></span><div><strong>{decision.title}{decision.createdByName === "VaartaX AI" ? <em className="ai-created"><Sparkles size={10} /> AI recorded</em> : null}</strong><p>Decision owner: {decision.decisionOwner}</p></div></article>) : <EmptyLive icon={Gavel} title="No decisions yet" text="AI will record a decision when the transcript contains clear agreement." />}</div></section>;
 }
 
 function AiPanel({ enabled, endpoint }: { enabled: boolean; endpoint: string }) {
@@ -1699,12 +1710,14 @@ function ParticipantDrawer({
   currentParticipantId,
   canHost,
   onAllowTalk,
+  onAssignOutcomeManager,
   onClose,
 }: {
   participants: Participant[];
   currentParticipantId: string;
   canHost: boolean;
   onAllowTalk: (id: string) => Promise<void>;
+  onAssignOutcomeManager: (id: string) => Promise<void>;
   onClose: () => void;
 }) {
   return (
@@ -1729,7 +1742,8 @@ function ParticipantDrawer({
               <div>
                 <strong>
                   {person.displayName}
-                  {person.isHost ? " (Host)" : ""}
+                  {person.isHost ? <em className="participant-role host-role">Host</em> : null}
+                  {person.isOutcomeManager ? <em className="participant-role outcome-role"><Award size={11} /> Outcome Manager</em> : null}
                   {person.id === currentParticipantId ? " (You)" : ""}
                   {person.handRaised ? <em className="raised-hand-label"><Hand size={12} /> Hand raised</em> : null}
                   {person.away ? <em className="away-label"><Coffee size={12} /> Away</em> : null}
@@ -1739,6 +1753,7 @@ function ParticipantDrawer({
                 </small>
               </div>
               {canHost && person.handRaised ? <button className="allow-talk" onClick={() => void onAllowTalk(person.id)}><Hand size={14} /> Allow to speak</button> : null}
+              {canHost && !person.isHost ? <button className={`assign-outcome-manager ${person.isOutcomeManager ? "active" : ""}`} onClick={() => void onAssignOutcomeManager(person.id)} disabled={person.isOutcomeManager}><Award size={14} /> {person.isOutcomeManager ? "Current manager" : "Make manager"}</button> : null}
             </article>
           ))}
       </div>
