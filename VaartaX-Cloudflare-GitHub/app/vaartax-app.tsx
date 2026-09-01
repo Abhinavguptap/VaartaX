@@ -6,10 +6,10 @@ import {
   ArrowRight, Bot, CalendarClock, CalendarDays, Check, CheckCircle2, CheckSquare2, ChevronRight,
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
-  ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink,
+  ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink, Play, ListChecks, Send,
 } from "lucide-react";
 
-type View = "Overview" | "Meetings" | "Tasks" | "Decisions" | "Settings";
+type View = "Overview" | "Meetings" | "Tasks" | "Settings";
 type User = { email: string; displayName: string };
 type Meeting = {
   id: string; title: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null;
@@ -133,11 +133,9 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
               onNavigate={setView}
             />
           ) : view === "Meetings" ? (
-            <MeetingsView meetings={data.meetings} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
+            <MeetingsView meetings={data.meetings} tasks={data.tasks} decisions={data.decisions} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
             <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : view === "Decisions" ? (
-            <DecisionsView decisions={data.decisions} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
           ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
         </div>
       </section>
@@ -178,8 +176,55 @@ function Overview(props: {
   </div>;
 }
 
-function MeetingsView({ meetings, recordings, onCreate, onJoin, onCopy }: { meetings: Meeting[]; recordings: Recording[]; onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
-  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Your rooms & recordings</span><h1>Meetings</h1><p>Host or join live rooms and review recordings uploaded from Overview.</p></div><div className="page-title-actions"><button className="btn btn-primary" onClick={onCreate}><Plus size={17} /> New meeting</button></div></section>{meetings.length ? <div className="meeting-cards">{meetings.map((meeting) => <article className="meeting-tile vx-panel" key={meeting.id}><div><span className={`status ${meeting.status}`}><i /> {meeting.status}</span><span className={`role-badge ${meeting.role}`}>{meeting.role}</span><code>{meeting.roomCode}</code></div><span className="meeting-symbol"><Video size={23} /></span><h2>{meeting.title}</h2><p><Clock3 size={15} /> {formatMeetingTime(meeting)}</p><div><button className="btn btn-primary" onClick={() => onJoin(meeting)}>Open room <ArrowRight size={15} /></button><button className="vx-icon" onClick={() => onCopy(meeting)} aria-label={`Copy invite for ${meeting.title}`}><Link2 size={17} /></button></div></article>)}</div> : <section className="vx-panel"><Empty icon={Video} title="Your meeting list is empty" text="Create an instant room or schedule one." action="Create meeting" onAction={onCreate} /></section>}<section className="vx-panel recordings-panel"><PanelHead icon={FileVideo} title="Uploaded recordings" />{recordings.length ? <div className="recording-list">{recordings.map((recording) => <article key={recording.id}><span><FileVideo size={18} /></span><div><strong>{recording.fileName}</strong><small>{recording.platform} · {formatBytes(recording.sizeBytes)} · {formatDate(recording.createdAt)}</small>{recording.errorMessage ? <p>{recording.errorMessage}</p> : null}</div><em className={`processing-state ${recording.status}`}>{recording.status.replaceAll("_", " ")}</em></article>)}</div> : <Empty icon={FileVideo} title="No recordings uploaded" text="Use Upload recording on Overview to import and process a meeting recording." />}</section></div>;
+function MeetingsView({ meetings, tasks, decisions, recordings, onCreate, onJoin, onCopy }: { meetings: Meeting[]; tasks: Task[]; decisions: Decision[]; recordings: Recording[]; onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
+  const [actionsMeeting, setActionsMeeting] = useState<Meeting | null>(null);
+  const [chatMeeting, setChatMeeting] = useState<Meeting | null>(null);
+  const recordingFor = (meeting: Meeting) => recordings.find((recording) => recording.meetingId === meeting.id);
+  const openRecording = (meeting: Meeting) => {
+    const recording = recordingFor(meeting);
+    window.location.href = recording ? `/api/recordings/${encodeURIComponent(recording.id)}` : `/join/${meeting.inviteToken}?tab=chat&recordingRequest=1`;
+  };
+
+  return <div className="vx-page page-in">
+    <section className="vx-page-title"><div><span className="eyebrow">Your rooms & recordings</span><h1>Meetings</h1><p>Open a room, review its actions, play its recording, or ask its chatbot.</p></div><div className="page-title-actions"><button className="btn btn-primary" onClick={onCreate}><Plus size={17} /> New meeting</button></div></section>
+    {meetings.length ? <div className="meeting-cards">{meetings.map((meeting) => {
+      const recording = recordingFor(meeting);
+      return <article className="meeting-tile vx-panel" key={meeting.id}>
+        <div><span className={`status ${meeting.status}`}><i /> {meeting.status}</span><span className={`role-badge ${meeting.role}`}>{meeting.role}</span><code>{meeting.roomCode}</code></div>
+        <span className="meeting-symbol"><Video size={23} /></span><h2>{meeting.title}</h2><p><Clock3 size={15} /> {formatMeetingTime(meeting)}</p>
+        <div className="meeting-primary-action"><button className="btn btn-primary" onClick={() => onJoin(meeting)}>Open room <ArrowRight size={15} /></button></div>
+        <div className="meeting-quick-actions">
+          <button className="meeting-action-label" onClick={() => setActionsMeeting(meeting)}><ListChecks size={16} /> Actions</button>
+          <button className="vx-icon" onClick={() => openRecording(meeting)} aria-label={recording ? `Play recording for ${meeting.title}` : `Request recording for ${meeting.title}`} title={recording ? "Play recording" : "Request recording from host"}><Play size={17} /></button>
+          <button className="vx-icon" onClick={() => setChatMeeting(meeting)} aria-label={`Ask the chatbot about ${meeting.title}`} title="Meeting chatbot"><Bot size={17} /></button>
+          <button className="vx-icon" onClick={() => onCopy(meeting)} aria-label={`Copy invite for ${meeting.title}`} title="Copy invite"><Link2 size={17} /></button>
+        </div>
+      </article>;
+    })}</div> : <section className="vx-panel"><Empty icon={Video} title="Your meeting list is empty" text="Create an instant room or schedule one." action="Create meeting" onAction={onCreate} /></section>}
+    <section className="vx-panel recordings-panel"><PanelHead icon={FileVideo} title="Uploaded recordings" />{recordings.length ? <div className="recording-list">{recordings.map((recording) => <article key={recording.id}><span><FileVideo size={18} /></span><div><strong>{recording.fileName}</strong><small>{recording.platform} · {formatBytes(recording.sizeBytes)} · {formatDate(recording.createdAt)}</small>{recording.errorMessage ? <p>{recording.errorMessage}</p> : null}</div><em className={`processing-state ${recording.status}`}>{recording.status.replaceAll("_", " ")}</em></article>)}</div> : <Empty icon={FileVideo} title="No recordings uploaded" text="Use Upload recording on Overview to import and process a meeting recording." />}</section>
+    {actionsMeeting ? <MeetingActionsModal meeting={actionsMeeting} tasks={tasks.filter((task) => task.meetingId === actionsMeeting.id)} decisions={decisions.filter((decision) => decision.meetingId === actionsMeeting.id)} onClose={() => setActionsMeeting(null)} /> : null}
+    {chatMeeting ? <MeetingChatbotModal meeting={chatMeeting} onClose={() => setChatMeeting(null)} /> : null}
+  </div>;
+}
+
+function MeetingActionsModal({ meeting, tasks, decisions, onClose }: { meeting: Meeting; tasks: Task[]; decisions: Decision[]; onClose: () => void }) {
+  return <Modal title="Actions" subtitle={meeting.title} onClose={onClose}><div className="meeting-actions-view"><section><h3><CheckSquare2 size={17} /> Tasks <span>{tasks.length}</span></h3>{tasks.length ? tasks.map((task) => <article key={task.id}><strong>{task.title}</strong><p>{task.assignee || "Unassigned"}{task.deadline ? ` · ${task.deadline}` : ""}</p><em className={`processing-state ${task.status}`}>{task.status}</em></article>) : <p className="meeting-action-empty">No tasks were recorded for this meeting.</p>}</section><section><h3><Gavel size={17} /> Decisions <span>{decisions.length}</span></h3>{decisions.length ? decisions.map((decision) => <article key={decision.id}><strong>{decision.title}</strong><p>Owner: {decision.decisionOwner}</p></article>) : <p className="meeting-action-empty">No decisions were recorded for this meeting.</p>}</section></div></Modal>;
+}
+
+function MeetingChatbotModal({ meeting, onClose }: { meeting: Meeting; onClose: () => void }) {
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const ask = async (event: FormEvent) => {
+    event.preventDefault();
+    const value = question.trim(); if (!value || loading) return;
+    setQuestion(""); setMessages((current) => [...current, { role: "user", text: value }]); setLoading(true); setError("");
+    try { const response = await fetch(`/api/rooms/${encodeURIComponent(meeting.inviteToken)}/ai`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: value }) }); const body = await response.json() as { answer?: string; error?: string }; if (!response.ok) throw new Error(body.error ?? "Meeting chatbot is unavailable"); setMessages((current) => [...current, { role: "assistant", text: body.answer ?? "" }]); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Meeting chatbot is unavailable"); }
+    finally { setLoading(false); }
+  };
+  return <Modal title="Meeting chatbot" subtitle={meeting.title} onClose={onClose}><div className="meeting-ai-chat"><div>{messages.length ? messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><span>{message.role === "assistant" ? <Bot size={15} /> : <UserRound size={15} />}</span><p>{message.text}</p></article>) : <div className="meeting-ai-empty"><Bot size={27} /><strong>Ask about this meeting</strong><p>Tasks, decisions, owners, deadlines, and transcript details are kept in context.</p></div>}{loading ? <article className="assistant"><span><LoaderCircle className="spin" size={15} /></span><p>Reading the meeting record…</p></article> : null}</div>{error ? <p className="form-error">{error}</p> : null}<form onSubmit={ask}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about this meeting…" maxLength={800} /><button disabled={loading || !question.trim()} aria-label="Ask meeting chatbot"><Send size={17} /></button></form></div></Modal>;
 }
 
 function TasksView({ tasks, onToggle, meetingName, emptyAction }: { tasks: Task[]; onToggle: (task: Task) => void; meetingName: Map<string, string>; emptyAction: () => void }) {
