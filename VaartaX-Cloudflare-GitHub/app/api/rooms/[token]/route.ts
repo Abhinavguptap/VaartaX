@@ -90,7 +90,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       signals: signalRows,
       liveChat: chatRows,
       whiteboard: whiteboardRow[0] ? { active: whiteboardRow[0].active, strokes: parseStrokes(whiteboardRow[0].strokesJson), updatedByName: whiteboardRow[0].updatedByName } : { active: false, strokes: [], updatedByName: null },
-      canUseAi: actor?.email === meeting.ownerEmail,
+      canUseAi: Boolean(actor),
       canHost: actor?.email === meeting.ownerEmail,
       viewer: actor ? { displayName: actor.displayName, email: actor.email } : null,
       serverTime: new Date().toISOString(),
