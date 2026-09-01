@@ -1,6 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { decisions, meetingChat, meetings, tasks, transcriptSegments } from "@/db/schema";
+import { decisions, meetingChat, meetingInvites, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { askMeetingAI } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
@@ -14,8 +14,13 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     if (!question) return Response.json({ error: "Question is required" }, { status: 400 });
 
     const db = getDb();
-    const [meeting] = await db.select().from(meetings).where(and(eq(meetings.inviteToken, token), eq(meetings.ownerEmail, actor.email))).limit(1);
-    if (!meeting) return Response.json({ error: "Only the meeting owner can use the AI chatbot" }, { status: 403 });
+    const [meeting] = await db.select().from(meetings).where(eq(meetings.inviteToken, token)).limit(1);
+    if (!meeting) return Response.json({ error: "Meeting not found" }, { status: 404 });
+    if (meeting.ownerEmail !== actor.email) {
+      const [invited] = await db.select({ id: meetingInvites.id }).from(meetingInvites).where(and(eq(meetingInvites.meetingId, meeting.id), eq(meetingInvites.email, actor.email))).limit(1);
+      const [joined] = await db.select({ id: participants.id }).from(participants).where(and(eq(participants.meetingId, meeting.id), eq(participants.email, actor.email))).limit(1);
+      if (!invited && !joined) return Response.json({ error: "You do not have access to this meeting chatbot" }, { status: 403 });
+    }
 
     const [transcript, taskRows, decisionRows] = await Promise.all([
       db.select().from(transcriptSegments).where(eq(transcriptSegments.meetingId, meeting.id)).orderBy(asc(transcriptSegments.createdAt)).limit(200),
