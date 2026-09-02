@@ -204,7 +204,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       if (!targetId || targetId === participant.id) return Response.json({ error: "Choose another active participant" }, { status: 400 });
       const [target] = await db.select({ id: participants.id, displayName: participants.displayName, email: participants.email }).from(participants).where(and(eq(participants.id, targetId), eq(participants.meetingId, meeting.id), eq(participants.admissionStatus, "admitted"))).limit(1);
       if (!target || target.email === meeting.ownerEmail) return Response.json({ error: "Choose an active participant other than the host" }, { status: 400 });
-      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_outcome_manager", signalType: "outcome_manager_assigned", payload: JSON.stringify({ participantId: target.id, displayName: target.displayName }), createdAt: now });
+      await db.insert(meetingSignals).values({ id: crypto.randomUUID(), meetingId: meeting.id, fromParticipantId: participant.id, toParticipantId: "room_outcome_manager", signalType: "outcome_manager_assigned", payload: JSON.stringify({ participantId: target.id, displayName: target.displayName, email: target.email }), createdAt: now });
       return Response.json({ ok: true, outcomeManagerId: target.id, displayName: target.displayName });
     }
 
@@ -361,6 +361,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
         assigneeEmail,
         deadline,
         priority: payload.priority === "urgent" ? "urgent" : "normal",
+        status: "pending_acceptance",
         createdByName: participant.displayName,
         sourceTimestamp: clean(payload.sourceTimestamp, 16) || null,
         emailStatus: assigneeEmail ? "pending" : "not_requested",
