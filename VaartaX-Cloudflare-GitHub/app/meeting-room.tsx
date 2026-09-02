@@ -1636,10 +1636,21 @@ function PollCard({ poll, votes, currentParticipantId, onVote }: { poll: PollMes
 }
 
 function TranscriptPanel({ transcript, interim, listening, automation, search, setSearch }: { transcript: Segment[]; interim: string; listening: boolean; automation: "idle" | "analyzing" | "active" | "needs-key"; search: string; setSearch: (value: string) => void }) {
+  const [highlightedId, setHighlightedId] = useState("");
+  const jumpHandled = useRef("");
   const automationLabel = automation === "analyzing" ? "AI analyzing" : automation === "active" ? "AI watching" : automation === "needs-key" ? "AI key needed" : listening ? "Listening" : "Paused";
   const needle = normalize(search);
   const filtered = needle ? transcript.filter((segment) => normalize(`${segment.speakerName} ${segment.content}`).includes(needle)) : transcript;
-  return <section className="panel-content transcript-panel"><header><div><h2>Live transcript</h2><p>{listening ? "Listening and extracting outcomes" : "Participant-contributed record"}</p></div><span className={listening || automation === "active" || automation === "analyzing" ? "listening" : ""}><i /> {automationLabel}</span></header><label className="transcript-search"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search transcript" aria-label="Search transcript" />{search ? <button onClick={() => setSearch("")} aria-label="Clear transcript search"><X size={14} /></button> : null}</label><div className="transcript-feed">{filtered.length ? filtered.map((segment) => <article key={segment.id}><span>{initials(segment.speakerName)}</span><div><p><strong>{segment.speakerName}</strong><time>{formatTime(segment.createdAt)}</time></p><div>{segment.content}</div></div></article>) : transcript.length ? <EmptyLive icon={Search} title="No transcript matches" text="Try another speaker name or phrase." /> : <EmptyLive icon={Radio} title="Transcript is empty" text="Start live speech capture. AI will create clear tasks and record confirmed decisions automatically." />}{interim && !search ? (
+  useEffect(() => {
+    const target = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("at") : null;
+    const targetTime = target ? Date.parse(target) : Number.NaN;
+    if (!transcript.length || Number.isNaN(targetTime) || jumpHandled.current === target) return;
+    const closest = transcript.reduce((best, segment) => Math.abs(Date.parse(segment.createdAt) - targetTime) < Math.abs(Date.parse(best.createdAt) - targetTime) ? segment : best);
+    setHighlightedId(closest.id);
+    jumpHandled.current = target ?? "";
+    window.requestAnimationFrame(() => document.getElementById(`transcript-${closest.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  }, [transcript]);
+  return <section className="panel-content transcript-panel"><header><div><h2>Live transcript</h2><p>{listening ? "Listening and extracting outcomes" : "Participant-contributed record"}</p></div><span className={listening || automation === "active" || automation === "analyzing" ? "listening" : ""}><i /> {automationLabel}</span></header><label className="transcript-search"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search transcript" aria-label="Search transcript" />{search ? <button onClick={() => setSearch("")} aria-label="Clear transcript search"><X size={14} /></button> : null}</label><div className="transcript-feed">{filtered.length ? filtered.map((segment) => <article id={`transcript-${segment.id}`} className={highlightedId === segment.id ? "source-highlight" : ""} key={segment.id}><span>{initials(segment.speakerName)}</span><div><p><strong>{segment.speakerName}</strong><time>{formatTime(segment.createdAt)}</time></p><div>{segment.content}</div></div></article>) : transcript.length ? <EmptyLive icon={Search} title="No transcript matches" text="Try another speaker name or phrase." /> : <EmptyLive icon={Radio} title="Transcript is empty" text="Start live speech capture. AI will create clear tasks and record confirmed decisions automatically." />}{interim && !search ? (
   <article className="interim">
     <span>…</span>
     <div>
