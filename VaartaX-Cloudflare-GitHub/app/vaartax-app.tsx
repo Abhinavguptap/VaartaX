@@ -135,7 +135,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
               onNavigate={setView}
             />
           ) : view === "Meetings" ? (
-            <MeetingsView meetings={data.meetings} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
+            <MeetingsView actor={data.actor} meetings={data.meetings} tasks={data.tasks} decisions={data.decisions} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
             <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
           ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
@@ -178,7 +178,7 @@ function Overview(props: {
   </div>;
 }
 
-function MeetingsView({ meetings, recordings, onCreate, onJoin, onCopy }: { meetings: Meeting[]; recordings: Recording[]; onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
+function MeetingsView({ actor, meetings, tasks, decisions, recordings, onCreate, onJoin, onCopy }: { actor: User; meetings: Meeting[]; tasks: Task[]; decisions: Decision[]; recordings: Recording[]; onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
   const [actionsMeeting, setActionsMeeting] = useState<Meeting | null>(null);
   const [chatMeeting, setChatMeeting] = useState<Meeting | null>(null);
   const recordingFor = (meeting: Meeting) => recordings.find((recording) => recording.meetingId === meeting.id);
@@ -204,7 +204,7 @@ function MeetingsView({ meetings, recordings, onCreate, onJoin, onCopy }: { meet
       </article>;
     })}</div> : <section className="vx-panel"><Empty icon={Video} title="Your meeting list is empty" text="Create an instant room or schedule one." action="Create meeting" onAction={onCreate} /></section>}
     <section className="vx-panel recordings-panel"><PanelHead icon={FileVideo} title="Uploaded recordings" />{recordings.length ? <div className="recording-list">{recordings.map((recording) => <article key={recording.id}><span><FileVideo size={18} /></span><div><strong>{recording.fileName}</strong><small>{recording.platform} · {formatBytes(recording.sizeBytes)} · {formatDate(recording.createdAt)}</small>{recording.errorMessage ? <p>{recording.errorMessage}</p> : null}</div><em className={`processing-state ${recording.status}`}>{recording.status.replaceAll("_", " ")}</em></article>)}</div> : <Empty icon={FileVideo} title="No recordings uploaded" text="Use Upload recording on Overview to import and process a meeting recording." />}</section>
-    {actionsMeeting ? <MeetingActionsModal meeting={actionsMeeting} onClose={() => setActionsMeeting(null)} /> : null}
+    {actionsMeeting ? <MeetingActionsModal actor={actor} meeting={actionsMeeting} fallbackTasks={tasks.filter((task) => task.meetingId === actionsMeeting.id)} fallbackDecisions={decisions.filter((decision) => decision.meetingId === actionsMeeting.id)} onClose={() => setActionsMeeting(null)} /> : null}
     {chatMeeting ? <MeetingChatbotModal meeting={chatMeeting} onClose={() => setChatMeeting(null)} /> : null}
   </div>;
 }
@@ -217,12 +217,19 @@ type MeetingActionData = {
   decisions: Decision[];
 };
 
-function MeetingActionsModal({ meeting, onClose }: { meeting: Meeting; onClose: () => void }) {
-  const [data, setData] = useState<MeetingActionData | null>(null);
+function MeetingActionsModal({ actor, meeting, fallbackTasks, fallbackDecisions, onClose }: { actor: User; meeting: Meeting; fallbackTasks: Task[]; fallbackDecisions: Decision[]; onClose: () => void }) {
+  const participantFallback = fallbackTasks.filter((task) => isTaskAssignedToUser(task, actor));
+  const [data, setData] = useState<MeetingActionData>(() => ({
+    meeting: { id: meeting.id, inviteToken: meeting.inviteToken, startedAt: meeting.startedAt, title: meeting.title },
+    viewer: { displayName: actor.displayName, email: actor.email, isHost: meeting.role === "host", isOutcomeManager: false, canManageOutcomes: meeting.role === "host" },
+    tasks: meeting.role === "host" ? fallbackTasks : participantFallback,
+    participantTasks: participantFallback,
+    decisions: fallbackDecisions,
+  }));
   const [role, setRole] = useState<"manager" | "participant">("participant");
   const [category, setCategory] = useState<"tasks" | "decisions">("tasks");
   const [taskGroup, setTaskGroup] = useState<"confirmed" | "review" | "suggested">("confirmed");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [busyTaskId, setBusyTaskId] = useState("");
   const [editing, setEditing] = useState<Task | null>(null);
@@ -248,17 +255,17 @@ function MeetingActionsModal({ meeting, onClose }: { meeting: Meeting; onClose: 
       const body = await response.json() as { task?: Task; error?: string };
       if (!response.ok || !body.task) throw new Error(body.error ?? "Task update failed");
       const updatedTask = body.task;
-      setData((current) => current ? {
+      setData((current) => ({
         ...current,
         tasks: current.tasks.map((task) => task.id === updatedTask.id ? updatedTask : task),
         participantTasks: current.participantTasks.map((task) => task.id === updatedTask.id ? updatedTask : task),
-      } : current);
+      }));
       setEditing(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Task update failed"); }
     finally { setBusyTaskId(""); }
   };
 
-  const allTasks = data?.tasks ?? [];
+  const allTasks = data.tasks;
   const shownTasks = taskGroup === "suggested"
     ? allTasks.filter((task) => task.status === "suggested")
     : taskGroup === "review"
@@ -267,7 +274,8 @@ function MeetingActionsModal({ meeting, onClose }: { meeting: Meeting; onClose: 
 
   return <Modal title="Actions" subtitle={meeting.title} onClose={onClose}>
     <div className="meeting-actions-workspace">
-      {loading ? <div className="actions-loading"><LoaderCircle className="spin" size={22} /> Loading meeting actions…</div> : error && !data ? <div className="actions-error"><AlertTriangle size={20} /><p>{error}</p><button className="btn btn-glass compact" onClick={() => void loadActions()}>Try again</button></div> : data ? <>
+      <>
+        {loading ? <div className="actions-refreshing"><LoaderCircle className="spin" size={13} /> Refreshing actions…</div> : null}
         <div className="actions-role-switch" aria-label="Action view">
           {data.viewer.canManageOutcomes ? <button className={role === "manager" ? "active" : ""} onClick={() => setRole("manager")}><ShieldCheck size={16} /> Outcome Manager</button> : null}
           <button className={role === "participant" ? "active" : ""} onClick={() => setRole("participant")}><UserRound size={16} /> Participant</button>
@@ -286,8 +294,8 @@ function MeetingActionsModal({ meeting, onClose }: { meeting: Meeting; onClose: 
           </div>
           <div className="actions-list">{shownTasks.length ? shownTasks.map((task) => editing?.id === task.id ? <TaskEditor key={task.id} task={editing} busy={busyTaskId === task.id} onCancel={() => setEditing(null)} onSave={(draft) => void updateTask({ action: "edit_task", taskId: task.id, ...draft })} /> : <ManagerTaskCard key={task.id} task={task} meeting={data.meeting} busy={busyTaskId === task.id} suggested={taskGroup === "suggested"} onEdit={() => setEditing(task)} onResend={() => void updateTask({ action: "resend_task", taskId: task.id })} onDismiss={() => void updateTask({ action: "dismiss_task", taskId: task.id })} />) : <ActionsEmpty icon={taskGroup === "suggested" ? Sparkles : CheckSquare2} title={taskGroup === "suggested" ? "No AI suggestions" : taskGroup === "review" ? "Nothing needs review" : "No confirmed tasks"} text={taskGroup === "suggested" ? "Possible tasks without enough ownership details will appear here." : taskGroup === "review" ? "Pending, declined, and change-requested tasks will appear here." : "Accepted and active meeting tasks will appear here."} />}</div>
         </> : category === "tasks" ? <div className="actions-list">{data.participantTasks.filter((task) => task.status !== "dismissed").length ? data.participantTasks.filter((task) => task.status !== "dismissed").map((task) => <ParticipantTaskCard key={task.id} task={task} meeting={data.meeting} busy={busyTaskId === task.id} onRespond={(response) => void updateTask({ action: "task_response", taskId: task.id, response })} />) : <ActionsEmpty icon={CheckSquare2} title="No tasks assigned to you" text="Tasks assigned to your verified account will appear here." />}</div> : <div className="actions-list">{data.decisions.length ? data.decisions.map((decision) => <DecisionCard key={decision.id} decision={decision} meeting={data.meeting} />) : <ActionsEmpty icon={Gavel} title="No decisions recorded" text="Confirmed meeting decisions will appear here." />}</div>}
-        {error ? <p className="actions-inline-error">{error}</p> : null}
-      </> : null}
+        {error ? <div className="actions-inline-error"><span><AlertTriangle size={14} /> Live refresh failed. Showing saved meeting actions.</span><button onClick={() => void loadActions()}>Retry</button></div> : null}
+      </>
     </div>
   </Modal>;
 }
