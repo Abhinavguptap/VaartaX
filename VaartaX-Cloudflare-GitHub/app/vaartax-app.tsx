@@ -7,6 +7,7 @@ import {
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
   ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink, Play, ListChecks, Send,
+  Pencil, AlertTriangle,
 } from "lucide-react";
 
 type View = "Overview" | "Meetings" | "Tasks" | "Settings";
@@ -18,8 +19,9 @@ type Meeting = {
 type Task = {
   id: string; meetingId: string; title: string; assignee: string; assigneeEmail: string | null;
   deadline: string | null; priority: string; status: string; emailStatus: string; createdAt: string;
+  createdByName?: string; sourceTimestamp?: string | null; updatedAt?: string;
 };
-type Decision = { id: string; meetingId: string; title: string; decisionOwner: string; createdAt: string };
+type Decision = { id: string; meetingId: string; title: string; decisionOwner: string; createdAt: string; createdByName?: string; sourceTimestamp?: string | null };
 type Recording = { id: string; meetingId: string | null; fileName: string; contentType: string; sizeBytes: number; status: string; platform: string; errorMessage: string | null; createdAt: string };
 type Bootstrap = { actor: User; meetings: Meeting[]; tasks: Task[]; decisions: Decision[]; recordings: Recording[] };
 
@@ -133,7 +135,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
               onNavigate={setView}
             />
           ) : view === "Meetings" ? (
-            <MeetingsView meetings={data.meetings} tasks={data.tasks} decisions={data.decisions} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
+            <MeetingsView meetings={data.meetings} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
             <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
           ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
@@ -176,7 +178,7 @@ function Overview(props: {
   </div>;
 }
 
-function MeetingsView({ meetings, tasks, decisions, recordings, onCreate, onJoin, onCopy }: { meetings: Meeting[]; tasks: Task[]; decisions: Decision[]; recordings: Recording[]; onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
+function MeetingsView({ meetings, recordings, onCreate, onJoin, onCopy }: { meetings: Meeting[]; recordings: Recording[]; onCreate: () => void; onJoin: (meeting: Meeting) => void; onCopy: (meeting: Meeting) => void }) {
   const [actionsMeeting, setActionsMeeting] = useState<Meeting | null>(null);
   const [chatMeeting, setChatMeeting] = useState<Meeting | null>(null);
   const recordingFor = (meeting: Meeting) => recordings.find((recording) => recording.meetingId === meeting.id);
@@ -202,14 +204,122 @@ function MeetingsView({ meetings, tasks, decisions, recordings, onCreate, onJoin
       </article>;
     })}</div> : <section className="vx-panel"><Empty icon={Video} title="Your meeting list is empty" text="Create an instant room or schedule one." action="Create meeting" onAction={onCreate} /></section>}
     <section className="vx-panel recordings-panel"><PanelHead icon={FileVideo} title="Uploaded recordings" />{recordings.length ? <div className="recording-list">{recordings.map((recording) => <article key={recording.id}><span><FileVideo size={18} /></span><div><strong>{recording.fileName}</strong><small>{recording.platform} · {formatBytes(recording.sizeBytes)} · {formatDate(recording.createdAt)}</small>{recording.errorMessage ? <p>{recording.errorMessage}</p> : null}</div><em className={`processing-state ${recording.status}`}>{recording.status.replaceAll("_", " ")}</em></article>)}</div> : <Empty icon={FileVideo} title="No recordings uploaded" text="Use Upload recording on Overview to import and process a meeting recording." />}</section>
-    {actionsMeeting ? <MeetingActionsModal meeting={actionsMeeting} tasks={tasks.filter((task) => task.meetingId === actionsMeeting.id)} decisions={decisions.filter((decision) => decision.meetingId === actionsMeeting.id)} onClose={() => setActionsMeeting(null)} /> : null}
+    {actionsMeeting ? <MeetingActionsModal meeting={actionsMeeting} onClose={() => setActionsMeeting(null)} /> : null}
     {chatMeeting ? <MeetingChatbotModal meeting={chatMeeting} onClose={() => setChatMeeting(null)} /> : null}
   </div>;
 }
 
-function MeetingActionsModal({ meeting, tasks, decisions, onClose }: { meeting: Meeting; tasks: Task[]; decisions: Decision[]; onClose: () => void }) {
-  return <Modal title="Actions" subtitle={meeting.title} onClose={onClose}><div className="meeting-actions-view"><section><h3><CheckSquare2 size={17} /> Tasks <span>{tasks.length}</span></h3>{tasks.length ? tasks.map((task) => <article key={task.id}><strong>{task.title}</strong><p>{task.assignee || "Unassigned"}{task.deadline ? ` · ${task.deadline}` : ""}</p><em className={`processing-state ${task.status}`}>{task.status}</em></article>) : <p className="meeting-action-empty">No tasks were recorded for this meeting.</p>}</section><section><h3><Gavel size={17} /> Decisions <span>{decisions.length}</span></h3>{decisions.length ? decisions.map((decision) => <article key={decision.id}><strong>{decision.title}</strong><p>Owner: {decision.decisionOwner}</p></article>) : <p className="meeting-action-empty">No decisions were recorded for this meeting.</p>}</section></div></Modal>;
+type MeetingActionData = {
+  meeting: { id: string; inviteToken: string; startedAt: string | null; title: string };
+  viewer: { displayName: string; email: string; isHost: boolean; isOutcomeManager: boolean; canManageOutcomes: boolean };
+  tasks: Task[];
+  participantTasks: Task[];
+  decisions: Decision[];
+};
+
+function MeetingActionsModal({ meeting, onClose }: { meeting: Meeting; onClose: () => void }) {
+  const [data, setData] = useState<MeetingActionData | null>(null);
+  const [role, setRole] = useState<"manager" | "participant">("participant");
+  const [category, setCategory] = useState<"tasks" | "decisions">("tasks");
+  const [taskGroup, setTaskGroup] = useState<"confirmed" | "review" | "suggested">("confirmed");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [busyTaskId, setBusyTaskId] = useState("");
+  const [editing, setEditing] = useState<Task | null>(null);
+
+  const loadActions = async () => {
+    setLoading(true); setError("");
+    try {
+      const response = await fetch(`/api/meetings/${encodeURIComponent(meeting.id)}/actions`, { cache: "no-store" });
+      const body = await response.json() as MeetingActionData & { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not load meeting actions");
+      setData(body);
+      setRole(body.viewer.canManageOutcomes ? "manager" : "participant");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load meeting actions"); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { void loadActions(); }, [meeting.id]);
+
+  const updateTask = async (payload: Record<string, unknown>) => {
+    const taskId = String(payload.taskId ?? ""); setBusyTaskId(taskId); setError("");
+    try {
+      const response = await fetch(`/api/meetings/${encodeURIComponent(meeting.id)}/actions`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+      const body = await response.json() as { task?: Task; error?: string };
+      if (!response.ok || !body.task) throw new Error(body.error ?? "Task update failed");
+      const updatedTask = body.task;
+      setData((current) => current ? {
+        ...current,
+        tasks: current.tasks.map((task) => task.id === updatedTask.id ? updatedTask : task),
+        participantTasks: current.participantTasks.map((task) => task.id === updatedTask.id ? updatedTask : task),
+      } : current);
+      setEditing(null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Task update failed"); }
+    finally { setBusyTaskId(""); }
+  };
+
+  const allTasks = data?.tasks ?? [];
+  const shownTasks = taskGroup === "suggested"
+    ? allTasks.filter((task) => task.status === "suggested")
+    : taskGroup === "review"
+      ? allTasks.filter((task) => ["pending_acceptance", "changes_requested", "declined"].includes(task.status))
+      : allTasks.filter((task) => !["suggested", "pending_acceptance", "changes_requested", "declined", "dismissed"].includes(task.status));
+
+  return <Modal title="Actions" subtitle={meeting.title} onClose={onClose}>
+    <div className="meeting-actions-workspace">
+      {loading ? <div className="actions-loading"><LoaderCircle className="spin" size={22} /> Loading meeting actions…</div> : error && !data ? <div className="actions-error"><AlertTriangle size={20} /><p>{error}</p><button className="btn btn-glass compact" onClick={() => void loadActions()}>Try again</button></div> : data ? <>
+        <div className="actions-role-switch" aria-label="Action view">
+          {data.viewer.canManageOutcomes ? <button className={role === "manager" ? "active" : ""} onClick={() => setRole("manager")}><ShieldCheck size={16} /> Outcome Manager</button> : null}
+          <button className={role === "participant" ? "active" : ""} onClick={() => setRole("participant")}><UserRound size={16} /> Participant</button>
+        </div>
+
+        <div className="actions-category-switch">
+          <button className={category === "tasks" ? "active" : ""} onClick={() => setCategory("tasks")}><CheckSquare2 size={16} /> Tasks</button>
+          <button className={category === "decisions" ? "active" : ""} onClick={() => setCategory("decisions")}><Gavel size={16} /> Decisions</button>
+        </div>
+
+        {role === "manager" && category === "tasks" ? <>
+          <div className="actions-task-tabs">
+            <button className={taskGroup === "confirmed" ? "active" : ""} onClick={() => setTaskGroup("confirmed")}>Confirmed <span>{allTasks.filter((task) => !["suggested", "pending_acceptance", "changes_requested", "declined", "dismissed"].includes(task.status)).length}</span></button>
+            <button className={taskGroup === "review" ? "active" : ""} onClick={() => setTaskGroup("review")}>Review <span>{allTasks.filter((task) => ["pending_acceptance", "changes_requested", "declined"].includes(task.status)).length}</span></button>
+            <button className={taskGroup === "suggested" ? "active" : ""} onClick={() => setTaskGroup("suggested")}>AI suggestions <span>{allTasks.filter((task) => task.status === "suggested").length}</span></button>
+          </div>
+          <div className="actions-list">{shownTasks.length ? shownTasks.map((task) => editing?.id === task.id ? <TaskEditor key={task.id} task={editing} busy={busyTaskId === task.id} onCancel={() => setEditing(null)} onSave={(draft) => void updateTask({ action: "edit_task", taskId: task.id, ...draft })} /> : <ManagerTaskCard key={task.id} task={task} meeting={data.meeting} busy={busyTaskId === task.id} suggested={taskGroup === "suggested"} onEdit={() => setEditing(task)} onResend={() => void updateTask({ action: "resend_task", taskId: task.id })} onDismiss={() => void updateTask({ action: "dismiss_task", taskId: task.id })} />) : <ActionsEmpty icon={taskGroup === "suggested" ? Sparkles : CheckSquare2} title={taskGroup === "suggested" ? "No AI suggestions" : taskGroup === "review" ? "Nothing needs review" : "No confirmed tasks"} text={taskGroup === "suggested" ? "Possible tasks without enough ownership details will appear here." : taskGroup === "review" ? "Pending, declined, and change-requested tasks will appear here." : "Accepted and active meeting tasks will appear here."} />}</div>
+        </> : category === "tasks" ? <div className="actions-list">{data.participantTasks.filter((task) => task.status !== "dismissed").length ? data.participantTasks.filter((task) => task.status !== "dismissed").map((task) => <ParticipantTaskCard key={task.id} task={task} meeting={data.meeting} busy={busyTaskId === task.id} onRespond={(response) => void updateTask({ action: "task_response", taskId: task.id, response })} />) : <ActionsEmpty icon={CheckSquare2} title="No tasks assigned to you" text="Tasks assigned to your verified account will appear here." />}</div> : <div className="actions-list">{data.decisions.length ? data.decisions.map((decision) => <DecisionCard key={decision.id} decision={decision} meeting={data.meeting} />) : <ActionsEmpty icon={Gavel} title="No decisions recorded" text="Confirmed meeting decisions will appear here." />}</div>}
+        {error ? <p className="actions-inline-error">{error}</p> : null}
+      </> : null}
+    </div>
+  </Modal>;
 }
+
+function ManagerTaskCard({ task, meeting, busy, suggested, onEdit, onResend, onDismiss }: { task: Task; meeting: MeetingActionData["meeting"]; busy: boolean; suggested: boolean; onEdit: () => void; onResend: () => void; onDismiss: () => void }) {
+  return <article className="action-record"><div className="action-record-head"><strong>{task.title}</strong><span className={`action-status ${task.status}`}>{statusLabel(task.status)}</span></div><div className="action-record-details"><span><UserRound size={14} /> {task.assignee || "Owner needed"}</span><span><CalendarClock size={14} /> {formatActionDeadline(task.deadline)}</span><SourceTime meeting={meeting} source={task.sourceTimestamp} createdAt={task.createdAt} /></div><small>Created by {task.createdByName || "Meeting participant"}</small><div className="action-record-buttons"><button onClick={onEdit} disabled={busy}><Pencil size={14} /> {suggested ? "Complete & assign" : "Edit / reassign"}</button>{!suggested && task.status !== "accepted" ? <button onClick={onResend} disabled={busy}><RefreshCw size={14} /> Resend</button> : null}<button className="danger" onClick={onDismiss} disabled={busy}><X size={14} /> Dismiss</button></div></article>;
+}
+
+function ParticipantTaskCard({ task, meeting, busy, onRespond }: { task: Task; meeting: MeetingActionData["meeting"]; busy: boolean; onRespond: (response: string) => void }) {
+  const awaiting = ["pending_acceptance", "changes_requested", "declined"].includes(task.status);
+  return <article className="action-record"><div className="action-record-head"><strong>{task.title}</strong><span className={`action-status ${task.status}`}>{statusLabel(task.status)}</span></div><div className="action-record-details"><span><CalendarClock size={14} /> {formatActionDeadline(task.deadline)}</span><SourceTime meeting={meeting} source={task.sourceTimestamp} createdAt={task.createdAt} /></div><small>Assigned to {task.assignee || "you"} · Created by {task.createdByName || "meeting participant"}</small>{awaiting ? <div className="action-record-buttons participant-responses"><button className="accept" onClick={() => onRespond("accepted")} disabled={busy}><Check size={14} /> Accept</button><button onClick={() => onRespond("changes_requested")} disabled={busy}><Pencil size={14} /> Request changes</button><button className="danger" onClick={() => onRespond("declined")} disabled={busy}><X size={14} /> Decline</button></div> : null}</article>;
+}
+
+function DecisionCard({ decision, meeting }: { decision: Decision; meeting: MeetingActionData["meeting"] }) {
+  return <article className="action-record decision-record"><div className="action-record-head"><strong>{decision.title}</strong><Gavel size={17} /></div><div className="action-record-details"><span><UserRound size={14} /> {decision.decisionOwner || "Meeting participants"}</span><SourceTime meeting={meeting} source={decision.sourceTimestamp} createdAt={decision.createdAt} /></div><small>Recorded by {decision.createdByName || decision.decisionOwner || "Meeting participant"}</small></article>;
+}
+
+function TaskEditor({ task, busy, onCancel, onSave }: { task: Task; busy: boolean; onCancel: () => void; onSave: (draft: { title: string; assignee: string; assigneeEmail: string; deadline: string }) => void }) {
+  const [title, setTitle] = useState(task.title); const [assignee, setAssignee] = useState(task.assignee); const [assigneeEmail, setAssigneeEmail] = useState(task.assigneeEmail ?? ""); const [deadline, setDeadline] = useState(task.deadline ?? "");
+  return <form className="action-task-editor" onSubmit={(event) => { event.preventDefault(); onSave({ title, assignee, assigneeEmail, deadline }); }}><label>Task<input value={title} onChange={(event) => setTitle(event.target.value)} required maxLength={300} /></label><div><label>Owner<input value={assignee} onChange={(event) => setAssignee(event.target.value)} placeholder="Participant name" maxLength={80} /></label><label>Owner email<input type="email" value={assigneeEmail} onChange={(event) => setAssigneeEmail(event.target.value)} placeholder="name@example.com" /></label></div><label>Deadline (date and time)<input value={deadline} onChange={(event) => setDeadline(event.target.value)} placeholder="2026-09-04 5:00 PM" maxLength={100} /></label><div className="action-record-buttons"><button className="accept" type="submit" disabled={busy || !title.trim()}><Check size={14} /> Save and send for acceptance</button><button type="button" onClick={onCancel} disabled={busy}>Cancel</button></div></form>;
+}
+
+function SourceTime({ meeting, source, createdAt }: { meeting: MeetingActionData["meeting"]; source?: string | null; createdAt: string }) {
+  const label = formatSourceTime(source, createdAt, meeting.startedAt);
+  const target = source && !Number.isNaN(Date.parse(source)) ? source : createdAt;
+  return <a className="source-time" href={`/join/${meeting.inviteToken}?tab=transcript&at=${encodeURIComponent(target)}`} title="Open the supporting moment in the transcript"><Clock3 size={14} /> {label}</a>;
+}
+
+function ActionsEmpty({ icon: Icon, title, text }: { icon: typeof CheckSquare2; title: string; text: string }) { return <div className="actions-empty"><span><Icon size={21} /></span><strong>{title}</strong><p>{text}</p></div>; }
+function statusLabel(status: string) { return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
+function formatActionDeadline(deadline: string | null) { if (!deadline) return "Deadline needed"; const date = new Date(deadline); return Number.isNaN(date.getTime()) ? deadline : date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }); }
+function formatSourceTime(source: string | null | undefined, createdAt: string, startedAt: string | null) { if (source && Number.isNaN(Date.parse(source))) return source; const sourceDate = new Date(source || createdAt); const startDate = startedAt ? new Date(startedAt) : null; if (startDate && !Number.isNaN(sourceDate.getTime()) && !Number.isNaN(startDate.getTime())) { const elapsed = Math.max(0, Math.floor((sourceDate.getTime() - startDate.getTime()) / 1000)); const hours = Math.floor(elapsed / 3600); const minutes = Math.floor((elapsed % 3600) / 60); const seconds = elapsed % 60; return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}` : `${minutes}:${String(seconds).padStart(2, "0")}`; } return formatDate(createdAt); }
 
 function MeetingChatbotModal({ meeting, onClose }: { meeting: Meeting; onClose: () => void }) {
   const [question, setQuestion] = useState("");
