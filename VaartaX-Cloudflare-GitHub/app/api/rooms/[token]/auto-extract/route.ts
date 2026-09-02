@@ -119,11 +119,14 @@ function resolveAssignee(assignee: string, participantRows: Array<typeof partici
   return firstNameMatches.length === 1 ? firstNameMatches[0] : null;
 }
 
-function matchingEvidenceSegment<T extends { content: string }>(evidence: string, transcript: T[]): T | null {
+type EvidenceSegment = { content: string; createdAt: string };
+
+function matchingEvidenceSegment(evidence: string, transcript: EvidenceSegment[]): EvidenceSegment | null {
   const normalizedEvidence = normalize(clean(evidence, 500));
   if (!normalizedEvidence) return null;
   const evidenceWords = new Set(normalizedEvidence.split(" ").filter((word) => word.length > 2));
-  let best: { segment: T; score: number } | null = null;
+  let bestSegment: EvidenceSegment | null = null;
+  let bestScore = 0;
   for (let index = 0; index < transcript.length; index += 1) {
     for (const size of [1, 2, 3]) {
       const content = transcript.slice(index, index + size).map((row) => row.content).join(" ");
@@ -131,10 +134,13 @@ function matchingEvidenceSegment<T extends { content: string }>(evidence: string
       const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
       const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
       const score = normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment) ? 1 : evidenceWords.size ? overlap / evidenceWords.size : 0;
-      if (score >= 0.6 && (!best || score > best.score)) best = { segment: transcript[index], score };
+      if (score >= 0.6 && score > bestScore) {
+        bestSegment = transcript[index];
+        bestScore = score;
+      }
     }
   }
-  return best?.segment ?? null;
+  return bestSegment;
 }
 
 function clean(value: unknown, max: number) {
