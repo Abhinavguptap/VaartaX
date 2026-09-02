@@ -7,6 +7,7 @@ import { extractMeetingUpdates } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
 const MIN_AUTOMATION_CONFIDENCE = 0.74;
+const MIN_SUGGESTION_CONFIDENCE = 0.5;
 
 export async function POST(_request: Request, context: { params: Promise<{ token: string }> }) {
   try {
@@ -45,13 +46,15 @@ export async function POST(_request: Request, context: { params: Promise<{ token
 
     for (const candidate of extracted.tasks) {
       const title = clean(candidate.title, 300);
+      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript);
       const matchedAssignee = resolveAssignee(candidate.assignee, participantRows);
       const assignee = matchedAssignee?.displayName ?? "";
-      if (!title || !assignee || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, taskTitles)) continue;
+      if (!title || !evidenceSegment || candidate.confidence < MIN_SUGGESTION_CONFIDENCE || isNearDuplicate(title, taskTitles)) continue;
       taskTitles.push(title);
       const assigneeEmail = matchedAssignee?.email ?? null;
       const proposedDeadline = clean(candidate.deadline, 80) || null;
       const deadline = proposedDeadline && transcript.some((segment) => normalize(segment.content).includes(normalize(proposedDeadline))) ? proposedDeadline : null;
+      const readyForAcceptance = Boolean(assignee && candidate.confidence >= MIN_AUTOMATION_CONFIDENCE);
       const taskId = crypto.randomUUID();
       const [task] = await db.insert(tasks).values({
         id: taskId,
@@ -62,14 +65,14 @@ export async function POST(_request: Request, context: { params: Promise<{ token
         assigneeEmail,
         deadline,
         priority: "normal",
-        status: "open",
+        status: readyForAcceptance ? "pending_acceptance" : "suggested",
         createdByName: "VaartaX AI",
-        sourceTimestamp: "AI live",
-        emailStatus: assigneeEmail ? "pending" : "not_requested",
+        sourceTimestamp: evidenceSegment.createdAt,
+        emailStatus: readyForAcceptance && assigneeEmail ? "pending" : "not_requested",
       }).returning();
 
       let emailStatus = task.emailStatus;
-      if (assigneeEmail) {
+      if (readyForAcceptance && assigneeEmail) {
         emailStatus = await sendTaskEmail({
           to: assigneeEmail,
           assignee,
@@ -86,7 +89,8 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     for (const candidate of extracted.decisions) {
       const title = clean(candidate.title, 400);
       const owner = clean(candidate.owner, 80) || "Meeting participants";
-      if (!title || !evidenceSupported(candidate.evidence, transcript) || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, decisionTitles)) continue;
+      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript);
+      if (!title || !evidenceSegment || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, decisionTitles)) continue;
       decisionTitles.push(title);
       const [decision] = await db.insert(decisions).values({
         id: crypto.randomUUID(),
@@ -95,7 +99,7 @@ export async function POST(_request: Request, context: { params: Promise<{ token
         title,
         decisionOwner: owner,
         createdByName: "VaartaX AI",
-        sourceTimestamp: "AI live",
+        sourceTimestamp: evidenceSegment.createdAt,
       }).returning();
       createdDecisions.push(decision);
     }
@@ -115,18 +119,22 @@ function resolveAssignee(assignee: string, participantRows: Array<typeof partici
   return firstNameMatches.length === 1 ? firstNameMatches[0] : null;
 }
 
-function evidenceSupported(evidence: string, transcript: Array<{ content: string }>) {
+function matchingEvidenceSegment<T extends { content: string }>(evidence: string, transcript: T[]): T | null {
   const normalizedEvidence = normalize(clean(evidence, 500));
-  if (!normalizedEvidence) return false;
+  if (!normalizedEvidence) return null;
   const evidenceWords = new Set(normalizedEvidence.split(" ").filter((word) => word.length > 2));
-  const evidenceWindows = transcript.flatMap((_, index) => [1, 2, 3].map((size) => transcript.slice(index, index + size).map((segment) => segment.content).join(" ")));
-  return evidenceWindows.some((content) => {
-    const normalizedSegment = normalize(content);
-    if (normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment)) return true;
-    const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
-    const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
-    return evidenceWords.size > 0 && overlap / evidenceWords.size >= 0.6;
-  });
+  let best: { segment: T; score: number } | null = null;
+  for (let index = 0; index < transcript.length; index += 1) {
+    for (const size of [1, 2, 3]) {
+      const content = transcript.slice(index, index + size).map((row) => row.content).join(" ");
+      const normalizedSegment = normalize(content);
+      const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
+      const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
+      const score = normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment) ? 1 : evidenceWords.size ? overlap / evidenceWords.size : 0;
+      if (score >= 0.6 && (!best || score > best.score)) best = { segment: transcript[index], score };
+    }
+  }
+  return best?.segment ?? null;
 }
 
 function clean(value: unknown, max: number) {
