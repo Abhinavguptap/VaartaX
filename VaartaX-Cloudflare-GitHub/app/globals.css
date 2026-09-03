@@ -144,8 +144,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .vx-scrim { display: none; }
 
 /* Modals */
-.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(5,3,10,.72); backdrop-filter: blur(10px); }
-.vx-modal { width: min(510px, 100%); max-height: calc(100vh - 36px); overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 23px; background: linear-gradient(160deg, #211937, #110d20 70%); box-shadow: 0 35px 110px rgba(0,0,0,.65), inset 0 1px rgba(255,255,255,.08); animation: enter .2s ease both; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; background: rgba(5,3,10,.72); backdrop-filter: blur(10px); isolation:isolate; }
+.vx-modal { position:relative; z-index:1; width: min(510px, 100%); max-height: calc(100vh - 36px); overflow-y: auto; opacity:1; visibility:visible; border: 1px solid var(--line-strong); border-radius: 23px; background: linear-gradient(160deg, #211937, #110d20 70%); box-shadow: 0 35px 110px rgba(0,0,0,.65), inset 0 1px rgba(255,255,255,.08); animation: enter .2s ease both; }
 .vx-modal > header { display: flex; justify-content: space-between; padding: 23px 23px 18px; border-bottom: 1px solid var(--line); }.vx-modal h2 { margin: 0 0 5px; font-size: 20px; }.vx-modal header p { margin: 0; color: #8e849c; font-size: 11px; }
 .create-form, .share-room { padding: 22px; }.mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 18px; }.mode-switch button { min-height: 70px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255,255,255,.03); display: flex; align-items: center; gap: 10px; text-align: left; padding: 12px; cursor: pointer; }.mode-switch button.active { border-color: rgba(184,159,255,.45); background: rgba(156,124,255,.11); color: #d4c6ff; }.mode-switch strong, .mode-switch small { display: block; }.mode-switch strong { font-size: 12px; }.mode-switch small { color: #776e84; font-size: 9px; margin-top: 3px; }
 .create-form label, .share-room label, .join-card label, .live-form label { display: grid; gap: 7px; font-size: 11px; color: #aaa0b8; margin-bottom: 15px; }.create-form input, .share-room input, .join-card input, .live-form input, .live-form textarea, .live-composer input { width: 100%; border: 1px solid var(--line); background: rgba(5,3,12,.46); color: var(--text); border-radius: 11px; min-height: 44px; padding: 0 12px; }.create-form input:focus, .join-card input:focus, .live-form input:focus, .live-form textarea:focus, .live-composer input:focus { border-color: rgba(185,159,255,.5); outline: none; box-shadow: 0 0 0 3px rgba(156,124,255,.08); }.security-callout { display: flex; gap: 10px; align-items: center; border: 1px solid rgba(110,231,189,.12); background: rgba(110,231,189,.035); padding: 12px; border-radius: 12px; color: var(--green); margin-bottom: 17px; }.security-callout strong, .security-callout small { display: block; }.security-callout strong { font-size: 11px; }.security-callout small { color: #777f83; font-size: 9px; margin-top: 3px; }.form-error { color: #ff8797; font-size: 10px; line-height: 1.4; margin: -4px 0 13px; }
@@ -606,7 +606,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 
 /* Role-aware meeting action centre. */
-.vx-modal:has(.meeting-actions-workspace) { width:min(820px,100%); overflow:hidden; }
+.actions-modal { width:min(820px,100%); overflow:hidden; animation:none; }
 .meeting-actions-workspace { min-height:430px; max-height:min(690px,calc(100vh - 135px)); display:flex; flex-direction:column; gap:14px; padding:18px 22px 22px; overflow:hidden; }
 .actions-role-switch,.actions-category-switch,.actions-task-tabs { display:flex; align-items:center; gap:7px; }
 .actions-role-switch { padding:5px; border:1px solid var(--line); border-radius:14px; background:rgba(4,3,10,.28); }
