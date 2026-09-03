@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import { PwaRegister } from "./pwa-client";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -15,6 +16,9 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "VaartaX — AI Meeting Accountability",
   description: "Turn every meeting into accountable decisions, tasks, and searchable memory.",
+  manifest: "/manifest.webmanifest",
+  applicationName: "VaartaX",
+  appleWebApp: { capable: true, title: "VaartaX", statusBarStyle: "black-translucent" },
   other: { "codex-preview": "development" },
   icons: {
     icon: [
@@ -33,7 +37,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body className={`${geistSans.variable} ${geistMono.variable}`}>{children}</body>
+      <body className={`${geistSans.variable} ${geistMono.variable}`}><PwaRegister />{children}</body>
     </html>
   );
 }
