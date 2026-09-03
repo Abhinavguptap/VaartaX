@@ -40,6 +40,62 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   }
 }
 
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    const actor = await requireActor();
+    const { id } = await context.params;
+    const access = await meetingAccess(id, actor.email);
+    if (!access) return Response.json({ error: "This meeting is not available to your account" }, { status: 404 });
+    if (Number(request.headers.get("content-length") ?? 0) > 32 * 1024) return Response.json({ error: "Request is too large" }, { status: 413 });
+
+    const isHost = access.meeting.ownerEmail.toLowerCase() === actor.email.toLowerCase();
+    const canManage = isHost || await actorIsOutcomeManager(id, actor.email);
+    if (!canManage) return Response.json({ error: "Only the host or current Outcome Manager can create meeting tasks" }, { status: 403 });
+
+    const payload = await request.json() as Record<string, unknown>;
+    const title = clean(payload.title, 300);
+    const assignee = clean(payload.assignee, 80);
+    const assigneeEmail = optionalEmail(payload.assigneeEmail);
+    const deadline = clean(payload.deadline, 100) || null;
+    if (!title) return Response.json({ error: "Task title is required" }, { status: 400 });
+    if (!assignee) return Response.json({ error: "Choose an owner for the new task" }, { status: 400 });
+    if (assigneeEmail === "invalid") return Response.json({ error: "Enter a valid assignee email" }, { status: 400 });
+
+    const db = getDb();
+    const existing = await db.select({ id: tasks.id, title: tasks.title, status: tasks.status }).from(tasks).where(eq(tasks.meetingId, id)).limit(250);
+    const duplicate = existing.find((task) => task.status !== "dismissed" && normalize(task.title) === normalize(title));
+    if (duplicate) return Response.json({ error: "This task already exists in the meeting" }, { status: 409 });
+
+    const now = new Date().toISOString();
+    const taskId = crypto.randomUUID();
+    const [created] = await db.insert(tasks).values({
+      id: taskId,
+      meetingId: id,
+      ownerEmail: access.meeting.ownerEmail,
+      title,
+      assignee,
+      assigneeEmail: assigneeEmail || null,
+      deadline,
+      priority: "normal",
+      status: "pending_acceptance",
+      createdByName: actor.displayName,
+      sourceTimestamp: null,
+      emailStatus: assigneeEmail ? "pending" : "not_requested",
+      createdAt: now,
+      updatedAt: now,
+    }).returning();
+
+    let emailStatus = created.emailStatus;
+    if (assigneeEmail) {
+      emailStatus = await sendTaskEmail({ to: assigneeEmail, assignee, task: title, deadline, meetingTitle: access.meeting.title, createdBy: actor.displayName });
+      await db.update(tasks).set({ emailStatus, updatedAt: now }).where(eq(tasks.id, taskId));
+    }
+    return Response.json({ task: publicTask({ ...created, emailStatus }) }, { status: 201 });
+  } catch (error) {
+    return routeError(error);
+  }
+}
+
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const actor = await requireActor();
