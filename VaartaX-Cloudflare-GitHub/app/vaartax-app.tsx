@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import VaartaXBrand from "./vaartax-brand";
 import {
   ArrowRight, Bot, CalendarClock, CalendarDays, Check, CheckCircle2, CheckSquare2, ChevronRight,
@@ -272,7 +273,7 @@ function MeetingActionsModal({ actor, meeting, fallbackTasks, fallbackDecisions,
       ? allTasks.filter((task) => ["pending_acceptance", "changes_requested", "declined"].includes(task.status))
       : allTasks.filter((task) => !["suggested", "pending_acceptance", "changes_requested", "declined", "dismissed"].includes(task.status));
 
-  return <Modal title="Actions" subtitle={meeting.title} onClose={onClose}>
+  return <Modal title="Actions" subtitle={meeting.title} onClose={onClose} className="actions-modal">
     <div className="meeting-actions-workspace">
       <>
         {loading ? <div className="actions-refreshing"><LoaderCircle className="spin" size={13} /> Refreshing actions…</div> : null}
@@ -476,7 +477,25 @@ function ShareModal({ result, onClose, onEnter, onToast }: { result: { meeting: 
   return <Modal title={result.meeting.status === "live" ? "Your room is live" : "Meeting scheduled"} subtitle="Share this link with anyone you want in the meeting." onClose={onClose}><div className="share-room"><span className="room-ready-icon"><CheckCircle2 size={28} /></span><h3>{result.meeting.title}</h3><div className="room-code-row"><code>{result.meeting.roomCode}</code><button className="vx-icon" onClick={copyCode} aria-label="Copy meeting code"><Copy size={16} /></button></div><label>Public invite link<div><input readOnly value={result.inviteUrl} /><button className="vx-icon" onClick={copy}><Copy size={17} /></button></div></label><div className="invite-email-row"><a className="btn btn-glass" href={mailtoHref}><Mail size={16} /> Email invite</a><a className="btn btn-glass" href={gmailHref} target="_blank" rel="noreferrer"><Mail size={16} /> Open in Gmail</a></div><p><ShieldCheck size={15} /> Anyone with this unguessable link can join. Your dashboard remains account-protected.</p><button className="btn btn-primary full" onClick={onEnter}><Video size={17} /> Enter meeting room</button></div></Modal>;
 }
 
-function Modal({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: React.ReactNode }) { return <div className="modal-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}><section className="vx-modal" role="dialog" aria-modal="true"><header><div><h2>{title}</h2><p>{subtitle}</p></div><button className="vx-icon" onClick={onClose} aria-label="Close"><X size={18} /></button></header>{children}</section></div>; }
+function Modal({ title, subtitle, onClose, children, className = "" }: { title: string; subtitle: string; onClose: () => void; children: React.ReactNode; className?: string }) {
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => { document.body.style.overflow = previousOverflow; window.removeEventListener("keydown", closeOnEscape); };
+  }, [onClose]);
+
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
+      <section className={`vx-modal ${className}`.trim()} role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <header><div><h2 id="modal-title">{title}</h2><p>{subtitle}</p></div><button className="vx-icon" onClick={onClose} aria-label="Close"><X size={18} /></button></header>
+        {children}
+      </section>
+    </div>,
+    document.body,
+  );
+}
 function Stat({ icon: Icon, label, value, note, tone, onClick }: { icon: typeof Radio; label: string; value: string; note: string; tone: string; onClick: () => void }) { return <button className={`stat-tile vx-panel ${tone}`} onClick={onClick}><span><Icon size={20} /></span><div><small>{label}</small><strong>{value}</strong><p>{note}</p></div><ChevronRight size={17} /></button>; }
 function PanelHead({ icon: Icon, title }: { icon: typeof Radio; title: string }) { return <div className="panel-head"><span><Icon size={18} /></span><h2>{title}</h2></div>; }
 function Empty({ icon: Icon, title, text, action, onAction }: { icon: typeof Radio; title: string; text: string; action?: string; onAction?: () => void }) { return <div className="empty-state"><span><Icon size={24} /></span><h3>{title}</h3><p>{text}</p>{action && onAction ? <button className="btn btn-glass" onClick={onAction}>{action} <ArrowRight size={15} /></button> : null}</div>; }
