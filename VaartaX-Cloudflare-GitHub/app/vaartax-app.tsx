@@ -229,7 +229,7 @@ function MeetingActionsModal({ actor, meeting, fallbackTasks, fallbackDecisions,
   }));
   const [role, setRole] = useState<"manager" | "participant">("participant");
   const [category, setCategory] = useState<"tasks" | "decisions">("tasks");
-  const [taskGroup, setTaskGroup] = useState<"confirmed" | "review" | "suggested">("confirmed");
+  const [taskGroup, setTaskGroup] = useState<"confirmed" | "review" | "create" | "suggested">("confirmed");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [busyTaskId, setBusyTaskId] = useState("");
@@ -266,6 +266,23 @@ function MeetingActionsModal({ actor, meeting, fallbackTasks, fallbackDecisions,
     finally { setBusyTaskId(""); }
   };
 
+  const createTask = async (draft: { title: string; assignee: string; assigneeEmail: string; deadline: string }) => {
+    setBusyTaskId("new"); setError("");
+    try {
+      const response = await fetch(`/api/meetings/${encodeURIComponent(meeting.id)}/actions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(draft) });
+      const body = await response.json() as { task?: Task; error?: string };
+      if (!response.ok || !body.task) throw new Error(body.error ?? "Task creation failed");
+      const createdTask = body.task;
+      setData((current) => ({
+        ...current,
+        tasks: [...current.tasks, createdTask],
+        participantTasks: isTaskAssignedToUser(createdTask, actor) ? [...current.participantTasks, createdTask] : current.participantTasks,
+      }));
+      setTaskGroup("review");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Task creation failed"); }
+    finally { setBusyTaskId(""); }
+  };
+
   const allTasks = data.tasks;
   const shownTasks = taskGroup === "suggested"
     ? allTasks.filter((task) => task.status === "suggested")
@@ -277,23 +294,24 @@ function MeetingActionsModal({ actor, meeting, fallbackTasks, fallbackDecisions,
     <div className="meeting-actions-workspace">
       <>
         {loading ? <div className="actions-refreshing"><LoaderCircle className="spin" size={13} /> Refreshing actions…</div> : null}
-        <div className="actions-role-switch" aria-label="Action view">
-          {data.viewer.canManageOutcomes ? <button className={role === "manager" ? "active" : ""} onClick={() => setRole("manager")}><ShieldCheck size={16} /> Outcome Manager</button> : null}
-          <button className={role === "participant" ? "active" : ""} onClick={() => setRole("participant")}><UserRound size={16} /> Participant</button>
-        </div>
-
         <div className="actions-category-switch">
           <button className={category === "tasks" ? "active" : ""} onClick={() => setCategory("tasks")}><CheckSquare2 size={16} /> Tasks</button>
           <button className={category === "decisions" ? "active" : ""} onClick={() => setCategory("decisions")}><Gavel size={16} /> Decisions</button>
         </div>
 
+        {category === "tasks" ? <div className="actions-role-switch" aria-label="Task view">
+          {data.viewer.canManageOutcomes ? <button className={role === "manager" ? "active" : ""} onClick={() => setRole("manager")}><ShieldCheck size={16} /> Outcome Manager</button> : null}
+          <button className={role === "participant" ? "active" : ""} onClick={() => setRole("participant")}><UserRound size={16} /> Participant</button>
+        </div> : null}
+
         {role === "manager" && category === "tasks" ? <>
           <div className="actions-task-tabs">
             <button className={taskGroup === "confirmed" ? "active" : ""} onClick={() => setTaskGroup("confirmed")}>Confirmed <span>{allTasks.filter((task) => !["suggested", "pending_acceptance", "changes_requested", "declined", "dismissed"].includes(task.status)).length}</span></button>
             <button className={taskGroup === "review" ? "active" : ""} onClick={() => setTaskGroup("review")}>Review <span>{allTasks.filter((task) => ["pending_acceptance", "changes_requested", "declined"].includes(task.status)).length}</span></button>
+            <button className={taskGroup === "create" ? "active" : ""} onClick={() => setTaskGroup("create")}><Plus size={14} /> Create new task</button>
             <button className={taskGroup === "suggested" ? "active" : ""} onClick={() => setTaskGroup("suggested")}>AI suggestions <span>{allTasks.filter((task) => task.status === "suggested").length}</span></button>
           </div>
-          <div className="actions-list">{shownTasks.length ? shownTasks.map((task) => editing?.id === task.id ? <TaskEditor key={task.id} task={editing} busy={busyTaskId === task.id} onCancel={() => setEditing(null)} onSave={(draft) => void updateTask({ action: "edit_task", taskId: task.id, ...draft })} /> : <ManagerTaskCard key={task.id} task={task} meeting={data.meeting} busy={busyTaskId === task.id} suggested={taskGroup === "suggested"} onEdit={() => setEditing(task)} onResend={() => void updateTask({ action: "resend_task", taskId: task.id })} onDismiss={() => void updateTask({ action: "dismiss_task", taskId: task.id })} />) : <ActionsEmpty icon={taskGroup === "suggested" ? Sparkles : CheckSquare2} title={taskGroup === "suggested" ? "No AI suggestions" : taskGroup === "review" ? "Nothing needs review" : "No confirmed tasks"} text={taskGroup === "suggested" ? "Possible tasks without enough ownership details will appear here." : taskGroup === "review" ? "Pending, declined, and change-requested tasks will appear here." : "Accepted and active meeting tasks will appear here."} />}</div>
+          <div className="actions-list">{taskGroup === "create" ? <NewTaskForm busy={busyTaskId === "new"} onCancel={() => setTaskGroup("confirmed")} onSave={(draft) => void createTask(draft)} /> : shownTasks.length ? shownTasks.map((task) => editing?.id === task.id ? <TaskEditor key={task.id} task={editing} busy={busyTaskId === task.id} onCancel={() => setEditing(null)} onSave={(draft) => void updateTask({ action: "edit_task", taskId: task.id, ...draft })} /> : <ManagerTaskCard key={task.id} task={task} meeting={data.meeting} busy={busyTaskId === task.id} suggested={taskGroup === "suggested"} onEdit={() => setEditing(task)} onResend={() => void updateTask({ action: "resend_task", taskId: task.id })} onDismiss={() => void updateTask({ action: "dismiss_task", taskId: task.id })} />) : <ActionsEmpty icon={taskGroup === "suggested" ? Sparkles : CheckSquare2} title={taskGroup === "suggested" ? "No AI suggestions" : taskGroup === "review" ? "Nothing needs review" : "No confirmed tasks"} text={taskGroup === "suggested" ? "Possible tasks without enough ownership details will appear here." : taskGroup === "review" ? "Pending, declined, and change-requested tasks will appear here." : "Accepted and active meeting tasks will appear here."} />}</div>
         </> : category === "tasks" ? <div className="actions-list">{data.participantTasks.filter((task) => task.status !== "dismissed").length ? data.participantTasks.filter((task) => task.status !== "dismissed").map((task) => <ParticipantTaskCard key={task.id} task={task} meeting={data.meeting} busy={busyTaskId === task.id} onRespond={(response) => void updateTask({ action: "task_response", taskId: task.id, response })} />) : <ActionsEmpty icon={CheckSquare2} title="No tasks assigned to you" text="Tasks assigned to your verified account will appear here." />}</div> : <div className="actions-list">{data.decisions.length ? data.decisions.map((decision) => <DecisionCard key={decision.id} decision={decision} meeting={data.meeting} />) : <ActionsEmpty icon={Gavel} title="No decisions recorded" text="Confirmed meeting decisions will appear here." />}</div>}
         {error ? <div className="actions-inline-error"><span><AlertTriangle size={14} /> Live refresh failed. Showing saved meeting actions.</span><button onClick={() => void loadActions()}>Retry</button></div> : null}
       </>
@@ -311,7 +329,12 @@ function ParticipantTaskCard({ task, meeting, busy, onRespond }: { task: Task; m
 }
 
 function DecisionCard({ decision, meeting }: { decision: Decision; meeting: MeetingActionData["meeting"] }) {
-  return <article className="action-record decision-record"><div className="action-record-head"><strong>{decision.title}</strong><Gavel size={17} /></div><div className="action-record-details"><span><UserRound size={14} /> {decision.decisionOwner || "Meeting participants"}</span><SourceTime meeting={meeting} source={decision.sourceTimestamp} createdAt={decision.createdAt} /></div><small>Recorded by {decision.createdByName || decision.decisionOwner || "Meeting participant"}</small></article>;
+  return <article className="action-record decision-record"><div className="action-record-head"><strong>{decision.title}</strong><Gavel size={17} /></div><div className="action-record-details"><span><UserRound size={14} /> Finalized by {decision.decisionOwner || decision.createdByName || "Meeting participants"}</span><SourceTime meeting={meeting} source={decision.sourceTimestamp} createdAt={decision.createdAt} /></div></article>;
+}
+
+function NewTaskForm({ busy, onCancel, onSave }: { busy: boolean; onCancel: () => void; onSave: (draft: { title: string; assignee: string; assigneeEmail: string; deadline: string }) => void }) {
+  const [title, setTitle] = useState(""); const [assignee, setAssignee] = useState(""); const [assigneeEmail, setAssigneeEmail] = useState(""); const [deadline, setDeadline] = useState("");
+  return <form className="action-task-editor new-task-form" onSubmit={(event) => { event.preventDefault(); onSave({ title, assignee, assigneeEmail, deadline }); }}><div className="new-task-heading"><span><Plus size={17} /></span><div><strong>Create a meeting task</strong><small>The participant will be asked to accept it.</small></div></div><label>Task<input value={title} onChange={(event) => setTitle(event.target.value)} required maxLength={300} placeholder="What needs to be done?" /></label><div><label>Owner<input value={assignee} onChange={(event) => setAssignee(event.target.value)} required placeholder="Participant name" maxLength={80} /></label><label>Owner email (optional)<input type="email" value={assigneeEmail} onChange={(event) => setAssigneeEmail(event.target.value)} placeholder="name@example.com" /></label></div><label>Deadline (date and time)<input value={deadline} onChange={(event) => setDeadline(event.target.value)} placeholder="2026-09-04 5:00 PM" maxLength={100} /></label><div className="action-record-buttons"><button className="accept" type="submit" disabled={busy || !title.trim() || !assignee.trim()}>{busy ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Create and send for acceptance</button><button type="button" onClick={onCancel} disabled={busy}>Cancel</button></div></form>;
 }
 
 function TaskEditor({ task, busy, onCancel, onSave }: { task: Task; busy: boolean; onCancel: () => void; onSave: (draft: { title: string; assignee: string; assigneeEmail: string; deadline: string }) => void }) {
