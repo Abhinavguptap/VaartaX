@@ -3,7 +3,6 @@ import { routeError } from "@/lib/route-response";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 
 const MAX_PROFILE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export const dynamic = "force-dynamic";
 
@@ -33,13 +32,15 @@ export async function POST(request: Request) {
     const form = await request.formData();
     const file = form.get("picture");
     if (!(file instanceof File)) return Response.json({ error: "Choose a profile picture" }, { status: 400 });
-    if (!ALLOWED_TYPES.has(file.type.toLowerCase())) return Response.json({ error: "Use a JPG, PNG, or WebP image" }, { status: 415 });
     if (!file.size || file.size > MAX_PROFILE_BYTES) return Response.json({ error: "Profile pictures must be smaller than 5 MB" }, { status: 413 });
-    await BUCKET.put(await profileKey(actor.email), file.stream(), {
-      httpMetadata: { contentType: file.type },
+    const bytes = await file.arrayBuffer();
+    const contentType = detectImageType(new Uint8Array(bytes));
+    if (!contentType) return Response.json({ error: "Use a valid JPG, PNG, or WebP image" }, { status: 415 });
+    await BUCKET.put(await profileKey(actor.email), bytes, {
+      httpMetadata: { contentType },
       customMetadata: { owner: "account-profile", updatedAt: new Date().toISOString() },
     });
-    return Response.json({ ok: true });
+    return Response.json({ ok: true, contentType });
   } catch (error) {
     return routeError(error);
   }
@@ -61,4 +62,11 @@ async function profileKey(email: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email.trim().toLowerCase()));
   const namespace = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   return `profiles/${namespace}/avatar`;
+}
+
+function detectImageType(bytes: Uint8Array) {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") return "image/webp";
+  return "";
 }
