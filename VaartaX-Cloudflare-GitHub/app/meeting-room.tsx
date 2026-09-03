@@ -110,6 +110,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [aiAutomation, setAiAutomation] = useState<"idle" | "analyzing" | "active" | "needs-key">("idle");
   const [now, setNow] = useState(0);
   const [recording, setRecording] = useState(false);
+  const [recordingSaving, setRecordingSaving] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [screenSharing, setScreenSharing] = useState(false);
   const [chatMessage, setChatMessage] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("recordingRequest") === "1" ? "Hi, could the host please share the recording of this meeting?" : "");
   const [hostControlsOpen, setHostControlsOpen] = useState(false);
@@ -136,6 +138,12 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  useEffect(() => {
+    if (!recording) return;
+    const timer = window.setInterval(() => setRecordingSeconds((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [recording]);
 
   const toggleTheme = () => {
     const next = theme === "dark" ? "light" : "dark";
@@ -182,6 +190,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const autoRunning = useRef(false);
   const recorder = useRef<MediaRecorder | null>(null);
   const recordingChunks = useRef<Blob[]>([]);
+  const recordingStopResolve = useRef<(() => void) | null>(null);
   const screenTrack = useRef<MediaStreamTrack | null>(null);
   const screenStream = useRef<MediaStream | null>(null);
   const screenSenders = useRef(new Map<string, RTCRtpSender>());
@@ -1285,12 +1294,22 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   };
 
   const copyLink = async () => { await navigator.clipboard?.writeText(window.location.href); setNotice("Invite link copied"); };
+  const stopRecordingAndSave = () => {
+    const activeRecorder = recorder.current;
+    if (!activeRecorder || activeRecorder.state === "inactive") return Promise.resolve();
+    setRecordingSaving(true);
+    setNotice("Saving the meeting recording…");
+    return new Promise<void>((resolve) => {
+      recordingStopResolve.current = resolve;
+      activeRecorder.stop();
+    });
+  };
   const leave = async () => {
     departureSent.current = true;
     await stopScreenShare(false);
     if (joined && participantId.current) await post({ action: "leave", participantId: participantId.current }).catch(() => undefined);
     stopLiveTranslation();
-    recorder.current?.stop();
+    await stopRecordingAndSave();
     recognition.current?.stop();
     localStream.current?.getTracks().forEach((track) => track.stop());
     peers.current.forEach((peer) => peer.close());
@@ -1303,7 +1322,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     await stopScreenShare(false);
     await post({ action: "end", participantId: participantId.current });
     stopLiveTranslation();
-    recorder.current?.stop();
+    await stopRecordingAndSave();
     recognition.current?.stop();
     localStream.current?.getTracks().forEach((track) => track.stop());
     peers.current.forEach((peer) => peer.close());
@@ -1315,20 +1334,28 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setNotice("You ended this meeting for everyone.");
     window.setTimeout(() => window.location.replace("/"), 350);
   };
-  const toggleRecording = () => {
-    if (recording) { recorder.current?.stop(); return; }
+  const toggleRecording = async () => {
+    if (recording) { await stopRecordingAndSave(); return; }
+    if (recordingSaving) return;
     if (!localStream.current || !window.MediaRecorder) { setNotice("Recording is unavailable until your camera or microphone is enabled."); return; }
     recordingChunks.current = [];
     const mediaRecorder = new MediaRecorder(localStream.current, { mimeType: MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : undefined });
     mediaRecorder.ondataavailable = (event) => { if (event.data.size) recordingChunks.current.push(event.data); };
-    mediaRecorder.onstop = () => {
+    mediaRecorder.onerror = () => { setRecording(false); setRecordingSaving(false); setNotice("The browser could not continue recording."); recordingStopResolve.current?.(); recordingStopResolve.current = null; };
+    mediaRecorder.onstop = async () => {
       setRecording(false);
       const blob = new Blob(recordingChunks.current, { type: mediaRecorder.mimeType || "video/webm" });
-      if (!blob.size) return;
-      const form = new FormData(); form.append("file", new File([blob], `vaartax-${room?.meeting.roomCode ?? "meeting"}-${Date.now()}.webm`, { type: blob.type })); form.append("meetingId", room?.meeting.id ?? "");
-      void fetch("/api/recordings", { method: "POST", body: form }).then(async (response) => { if (!response.ok) throw new Error((await safeJson<{ error?: string }>(response)).error ?? "Upload failed"); setNotice("Host recording saved securely."); }).catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : "Recording could not be saved"));
+      try {
+        if (!blob.size) throw new Error("The browser produced an empty recording");
+        const form = new FormData(); form.append("file", new File([blob], `vaartax-${room?.meeting.roomCode ?? "meeting"}-${Date.now()}.webm`, { type: blob.type })); form.append("meetingId", room?.meeting.id ?? ""); form.append("title", room?.meeting.title ?? "Live meeting recording"); form.append("platform", "VaartaX live room");
+        const response = await fetch("/api/recordings", { method: "POST", body: form });
+        const body = await safeJson<{ error?: string; warning?: string }>(response);
+        if (!response.ok) throw new Error(body.error ?? "Recording upload failed");
+        setNotice(body.warning ? `Recording saved. ${body.warning}` : "Recording saved. You can play it from the Meetings page.");
+      } catch (cause) { setNotice(cause instanceof Error ? cause.message : "Recording could not be saved"); }
+      finally { setRecordingSaving(false); recorder.current = null; recordingChunks.current = []; recordingStopResolve.current?.(); recordingStopResolve.current = null; }
     };
-    recorder.current = mediaRecorder; mediaRecorder.start(1000); setRecording(true); setNotice("Host recording is active.");
+    recorder.current = mediaRecorder; mediaRecorder.start(1000); setRecordingSeconds(0); setRecording(true); setNotice("Recording started. The red timer confirms it is active.");
   };
 
   const cancelScheduled = async () => {
@@ -1510,6 +1537,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
+        {recording || recordingSaving ? <div className={`recording-status-pill ${recordingSaving ? "saving" : "active"}`}><i />{recordingSaving ? "Saving recording…" : `REC ${formatRecordingDuration(recordingSeconds)}`}</div> : null}
         <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><div className="secondary-call-controls" aria-label="Additional meeting controls"><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}</div><button className="hangup" onClick={() => setEndDialogOpen(true)} aria-label={room.canHost ? "Open end meeting options" : "Leave meeting"}><PhoneOff size={20} /></button></div>
         <button
           className={`live-panel-toggle ${livePanelOpen ? "is-open" : ""}`}
@@ -1819,6 +1847,7 @@ function toUtcDate(value: string) {
 }
 function formatDateTime(value: string) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(toUtcDate(value)); }
 function formatTime(value: string) { return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(toUtcDate(value)); }
+function formatRecordingDuration(seconds: number) { const hours = Math.floor(seconds / 3600); const minutes = Math.floor((seconds % 3600) / 60); const remaining = seconds % 60; return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remaining).padStart(2, "0")}` : `${String(minutes).padStart(2, "0")}:${String(remaining).padStart(2, "0")}`; }
 function languageName(code: LiveTranslationLanguageCode) { return LIVE_TRANSLATION_LANGUAGES.find(([value]) => value === code)?.[1] ?? "English"; }
 function base64ToBytes(value: string) { const binary = atob(value); const bytes = new Uint8Array(binary.length); for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index); return bytes; }
 function pcm16ToBase64(samples: number[]) { const buffer = new ArrayBuffer(samples.length * 2); const view = new DataView(buffer); samples.forEach((sample, index) => view.setInt16(index * 2, Math.max(-32768, Math.min(32767, Math.round(sample * (sample < 0 ? 32768 : 32767)))), true)); const bytes = new Uint8Array(buffer); let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary); }
