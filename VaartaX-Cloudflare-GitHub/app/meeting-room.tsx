@@ -85,6 +85,7 @@ async function safeJson<T>(response: Response): Promise<T> {
   try {
     return JSON.parse(raw) as T;
   } catch {
+    if (response.status === 413) throw new Error("This recording was too large for a single upload. VaartaX now saves live recordings in smaller parts; refresh the page before recording again.");
     throw new Error(`Server returned an unexpected response (${response.status}). Check Cloudflare Worker logs for the underlying error.`);
   }
 }
@@ -111,6 +112,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   const [now, setNow] = useState(0);
   const [recording, setRecording] = useState(false);
   const [recordingSaving, setRecordingSaving] = useState(false);
+  const [recordingUploadProgress, setRecordingUploadProgress] = useState(0);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [screenSharing, setScreenSharing] = useState(false);
   const [chatMessage, setChatMessage] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("recordingRequest") === "1" ? "Hi, could the host please share the recording of this meeting?" : "");
@@ -1347,15 +1349,60 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       const blob = new Blob(recordingChunks.current, { type: mediaRecorder.mimeType || "video/webm" });
       try {
         if (!blob.size) throw new Error("The browser produced an empty recording");
-        const form = new FormData(); form.append("file", new File([blob], `vaartax-${room?.meeting.roomCode ?? "meeting"}-${Date.now()}.webm`, { type: blob.type })); form.append("meetingId", room?.meeting.id ?? ""); form.append("title", room?.meeting.title ?? "Live meeting recording"); form.append("platform", "VaartaX live room");
-        const response = await fetch("/api/recordings", { method: "POST", body: form });
-        const body = await safeJson<{ error?: string; warning?: string }>(response);
-        if (!response.ok) throw new Error(body.error ?? "Recording upload failed");
-        setNotice(body.warning ? `Recording saved. ${body.warning}` : "Recording saved. You can play it from the Meetings page.");
+        const fileName = `vaartax-${room?.meeting.roomCode ?? "meeting"}-${Date.now()}.webm`;
+        await uploadLiveRecordingInParts(blob, fileName);
+        setNotice("Recording saved. You can play it from the Meetings page.");
       } catch (cause) { setNotice(cause instanceof Error ? cause.message : "Recording could not be saved"); }
-      finally { setRecordingSaving(false); recorder.current = null; recordingChunks.current = []; recordingStopResolve.current?.(); recordingStopResolve.current = null; }
+      finally { setRecordingSaving(false); setRecordingUploadProgress(0); recorder.current = null; recordingChunks.current = []; recordingStopResolve.current?.(); recordingStopResolve.current = null; }
     };
-    recorder.current = mediaRecorder; mediaRecorder.start(1000); setRecordingSeconds(0); setRecording(true); setNotice("Recording started. The red timer confirms it is active.");
+    recorder.current = mediaRecorder; mediaRecorder.start(1000); setRecordingSeconds(0); setRecordingUploadProgress(0); setRecording(true); setNotice("Recording started. The red timer confirms it is active.");
+  };
+
+  const uploadLiveRecordingInParts = async (blob: Blob, fileName: string) => {
+    const startResponse = await fetch("/api/recordings/multipart", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "start", meetingId: room?.meeting.id, fileName, contentType: blob.type || "video/webm", sizeBytes: blob.size, platform: "VaartaX live room" }),
+    });
+    const started = await safeJson<{ recordingId?: string; uploadId?: string; partSize?: number; error?: string }>(startResponse);
+    if (!startResponse.ok || !started.recordingId || !started.uploadId) throw new Error(started.error ?? "Recording upload could not be started");
+    const partSize = started.partSize ?? 6 * 1024 * 1024;
+    const parts: Array<{ partNumber: number; etag: string }> = [];
+    try {
+      const totalParts = Math.ceil(blob.size / partSize);
+      for (let index = 0; index < totalParts; index += 1) {
+        const partNumber = index + 1;
+        const response = await fetch("/api/recordings/multipart", {
+          method: "PUT",
+          headers: {
+            "content-type": "application/octet-stream",
+            "x-recording-id": started.recordingId,
+            "x-upload-id": started.uploadId,
+            "x-part-number": String(partNumber),
+          },
+          body: blob.slice(index * partSize, Math.min(blob.size, (index + 1) * partSize)),
+        });
+        const part = await safeJson<{ partNumber?: number; etag?: string; error?: string }>(response);
+        if (!response.ok || !part.partNumber || !part.etag) throw new Error(part.error ?? `Recording part ${partNumber} could not be saved`);
+        parts.push({ partNumber: part.partNumber, etag: part.etag });
+        setRecordingUploadProgress(Math.round((partNumber / totalParts) * 95));
+      }
+      const finishResponse = await fetch("/api/recordings/multipart", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "finish", recordingId: started.recordingId, uploadId: started.uploadId, parts }),
+      });
+      const finished = await safeJson<{ error?: string }>(finishResponse);
+      if (!finishResponse.ok) throw new Error(finished.error ?? "Recording upload could not be completed");
+      setRecordingUploadProgress(100);
+    } catch (cause) {
+      void fetch("/api/recordings/multipart", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "abort", recordingId: started.recordingId, uploadId: started.uploadId }),
+      });
+      throw cause;
+    }
   };
 
   const cancelScheduled = async () => {
@@ -1537,7 +1584,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         {room.whiteboard.active ? <SharedWhiteboard strokes={room.whiteboard.strokes} updatedBy={room.whiteboard.updatedByName} onStroke={addWhiteboardStroke} onClear={clearWhiteboard} onClose={toggleWhiteboard} /> : null}
         {translationEnabled ? <div className={`translation-caption ${translationStatus}`}><span><Languages size={14} /> {languageName(targetLanguage)} interpretation</span><strong>{translationOutputText || (translationSpeakerCount ? "Listening for speech…" : "Waiting for an opted-in speaker…")}</strong>{translationInputText ? <small>Original: {translationInputText}</small> : null}</div> : null}
         {notice ? <div className="room-notice"><Sparkles size={15} /> {notice}</div> : null}
-        {recording || recordingSaving ? <div className={`recording-status-pill ${recordingSaving ? "saving" : "active"}`}><i />{recordingSaving ? "Saving recording…" : `REC ${formatRecordingDuration(recordingSeconds)}`}</div> : null}
+        {recording || recordingSaving ? <div className={`recording-status-pill ${recordingSaving ? "saving" : "active"}`}><i />{recordingSaving ? `Saving recording… ${recordingUploadProgress}%` : `REC ${formatRecordingDuration(recordingSeconds)}`}</div> : null}
         <div className="call-controls"><button className={micOn ? "" : "off"} onClick={toggleMic} aria-label="Toggle microphone">{micOn ? <Mic size={20} /> : <MicOff size={20} />}</button><button className={cameraOn ? "" : "off"} onClick={toggleCamera} aria-label="Toggle camera">{cameraOn ? <Camera size={20} /> : <CameraOff size={20} />}</button><div className="secondary-call-controls" aria-label="Additional meeting controls"><button className={handRaised ? "hand-raised" : ""} onClick={() => void toggleRaisedHand()} aria-label={handRaised ? "Lower hand" : "Raise hand"} title={handRaised ? "Lower hand" : "Raise hand"}><Hand size={20} /></button><button className={screenSharing ? "sharing" : ""} onClick={() => void toggleScreenShare()} aria-label={screenSharing ? "Stop sharing screen" : "Share screen"}><MonitorUp size={20} /></button><button className={room.whiteboard.active ? "whiteboarding" : ""} onClick={() => void toggleWhiteboard()} aria-label={room.whiteboard.active ? "Close shared whiteboard" : "Open shared whiteboard"}><PenLine size={20} /></button><button className={translationEnabled ? "translating" : ""} onClick={() => setTranslationOpen((value) => !value)} aria-label="Open live voice translation"><Languages size={20} /></button>{room.canHost ? <button className={recording ? "recording" : ""} onClick={toggleRecording} aria-label={recording ? "Stop host recording" : "Start host recording"}>{recording ? <Square size={18} /> : <Circle size={20} />}</button> : null}</div><button className="hangup" onClick={() => setEndDialogOpen(true)} aria-label={room.canHost ? "Open end meeting options" : "Leave meeting"}><PhoneOff size={20} /></button></div>
         <button
           className={`live-panel-toggle ${livePanelOpen ? "is-open" : ""}`}
