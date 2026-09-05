@@ -176,6 +176,21 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       ? (await db.select().from(participants).where(and(eq(participants.id, participantId), eq(participants.meetingId, meeting.id))).limit(1))[0]
       : null;
     if (!participant || !participantSecret || !(await secretMatches(participantSecret, participant.sessionSecretHash))) return Response.json({ error: "Join the room before contributing" }, { status: 403 });
+
+    if (action === "post_meeting_task_response") {
+      if (meeting.status !== "ended") return Response.json({ error: "Post-meeting task review opens after the meeting ends" }, { status: 409 });
+      const taskId = safeId(payload.taskId);
+      const response = clean(payload.response, 30);
+      const [task] = taskId ? await db.select().from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.meetingId, meeting.id))).limit(1) : [];
+      if (!task) return Response.json({ error: "Task not found" }, { status: 404 });
+      if (!taskBelongsToParticipant(task, participant)) return Response.json({ error: "You can respond only to tasks assigned to you" }, { status: 403 });
+      if (response !== "accepted" && response !== "review") return Response.json({ error: "Choose Accept or Request review" }, { status: 400 });
+      const [updated] = await db.update(tasks).set({ status: response === "accepted" ? "accepted" : "changes_requested", updatedAt: now }).where(eq(tasks.id, task.id)).returning();
+      const { ownerEmail, ...publicTask } = updated;
+      void ownerEmail;
+      return Response.json({ task: publicTask });
+    }
+
     if (meeting.status === "ended") return Response.json({ error: "This meeting has ended" }, { status: 410 });
 
     if (action === "admit_participant") {
@@ -477,6 +492,13 @@ function publicMeeting(meeting: typeof meetings.$inferSelect) {
     endedAt: meeting.endedAt,
   };
 }
+
+function taskBelongsToParticipant(task: typeof tasks.$inferSelect, participant: typeof participants.$inferSelect) {
+  if (task.assigneeEmail && participant.email) return task.assigneeEmail.toLowerCase() === participant.email.toLowerCase();
+  return normalizeIdentity(task.assignee) === normalizeIdentity(participant.displayName);
+}
+
+function normalizeIdentity(value: string) { return value.trim().toLocaleLowerCase().replace(/\s+/g, " "); }
 
 function clean(value: unknown, max: number) {
   return typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
