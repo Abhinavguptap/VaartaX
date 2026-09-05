@@ -12,7 +12,7 @@ import {
   MessageCircle, PenLine, Trash2, X,
   SlidersHorizontal, UserCog, Languages, PanelRightClose, PanelRightOpen,
   Search, BarChart3, Sun, Moon, Hand, Coffee, Gamepad2, LogOut,
-  WifiOff, RefreshCw, ZoomIn, ZoomOut, Maximize2, Award,
+  WifiOff, RefreshCw, ZoomIn, ZoomOut, Maximize2, Award, Check, Clock3, Home, ArrowRight,
 } from "lucide-react";
 
 type Meeting = { id: string; title: string; roomCode: string; status: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null };
@@ -31,7 +31,7 @@ type Participant = {
 };
 type Segment = { id: string; participantId: string; speakerName: string; content: string; createdAt: string };
 type RoomTask = { id: string; title: string; assignee: string; assigneeEmail: string | null; deadline: string | null; status: string; emailStatus: string; createdByName: string; createdAt: string };
-type RoomDecision = { id: string; title: string; decisionOwner: string; createdByName: string; createdAt: string };
+type RoomDecision = { id: string; title: string; decisionOwner: string; createdByName: string; sourceTimestamp?: string | null; createdAt: string };
 type Signal = { id: string; fromParticipantId: string; toParticipantId: string; signalType: "offer" | "answer" | "candidate" | "host_mute" | "host_camera_off" | "host_unmute_request" | "host_camera_on_request" | "host_removed" | "screen_share_started" | "screen_share_stopped"; payload: string; createdAt: string };
 type LiveMessage = { id: string; participantId: string; senderName: string; content: string; createdAt: string };
 type EntryMediaSetting = "participant" | "off" | "request_on";
@@ -886,8 +886,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
           setPinnedTile(null);
           stopLiveTranslation();
           void playMeetingEndedSound();
-          setJoined(false); setNotice("The host ended this meeting.");
-          window.setTimeout(() => window.location.replace("/"), 500);
+          setRoom(body);
+          setJoined(false);
+          setNotice("");
           return;
         }
         setRoom(body);
@@ -1333,8 +1334,8 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
     setPinnedTile(null);
     await playMeetingEndedSound();
     setJoined(false);
-    setNotice("You ended this meeting for everyone.");
-    window.setTimeout(() => window.location.replace("/"), 350);
+    setNotice("");
+    setRoom((current) => current ? { ...current, meeting: { ...current.meeting, status: "ended", endedAt: new Date().toISOString() } } : current);
   };
   const toggleRecording = async () => {
     if (recording) { await stopRecordingAndSave(); return; }
@@ -1463,7 +1464,10 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
   if (!room) return <main className="room-loading error"><ShieldCheck size={32} /><h1>Meeting unavailable</h1><p>{error || "This invite link is invalid."}</p><Link className="btn btn-primary" href="/">Back to VaartaX</Link></main>;
 
   const waitingForScheduledTime = room.meeting.status === "scheduled" && room.meeting.scheduledAt && new Date(room.meeting.scheduledAt).getTime() > now;
-  if (room.meeting.status === "ended") return <main className="room-loading error"><PhoneOff size={32} /><h1>Meeting ended</h1><p>This room was ended by the host and is no longer active for anyone.</p><a className="btn btn-primary" href="/">Back to VaartaX</a></main>;
+  if (room.meeting.status === "ended") return <PostMeetingExperience room={room} participantName={displayName} onTaskResponse={async (taskId, response) => {
+    const result = await post<{ task: RoomTask }>({ action: "post_meeting_task_response", participantId: participantId.current, taskId, response });
+    setRoom((current) => current ? { ...current, tasks: current.tasks.map((task) => task.id === result.task.id ? result.task : task) } : current);
+  }} />;
   if (!joined && joining) return <SecureConnectingScreen name={displayName || "Guest"} message="Camera, audio and collaboration are connecting" />;
   if (!joined && waitingForScheduledTime) return <main className="join-shell"><div className="join-glow" /><VaartaXBrand priority /><section className="join-card countdown-card"><span className="status scheduled"><i /> scheduled</span><div className="join-icon"><CalendarDays size={27} /></div><h1>{room.meeting.title}</h1><p>{formatDateTime(room.meeting.scheduledAt!)}</p><strong className="countdown">{countdown(new Date(room.meeting.scheduledAt!).getTime() - now)}</strong><p>This secure room will open automatically at the scheduled time.</p>{room.canHost ? <button className="btn btn-danger-outline full" onClick={() => void cancelScheduled()}><PhoneOff size={16} /> Cancel scheduled meeting</button> : null}</section></main>;
 
@@ -1846,6 +1850,63 @@ function ParticipantDrawer({
     </section>
   );
 }
+
+function PostMeetingExperience({ room, participantName, onTaskResponse }: { room: RoomData; participantName: string; onTaskResponse: (taskId: string, response: "accepted" | "review") => Promise<void> }) {
+  const [step, setStep] = useState<"tasks" | "decisions">("tasks");
+  const [busyTaskId, setBusyTaskId] = useState("");
+  const [error, setError] = useState("");
+  const viewerEmail = room.viewer?.email.trim().toLocaleLowerCase() ?? "";
+  const viewerNames = [participantName, room.viewer?.displayName ?? ""].map(normalize).filter(Boolean);
+  const assignedTasks = room.tasks.filter((task) => {
+    if (task.status === "dismissed" || task.status === "suggested") return false;
+    if (task.assigneeEmail && viewerEmail) return task.assigneeEmail.trim().toLocaleLowerCase() === viewerEmail;
+    return viewerNames.includes(normalize(task.assignee));
+  });
+  const pendingTasks = assignedTasks.filter((task) => task.status === "pending_acceptance");
+  const respond = async (taskId: string, response: "accepted" | "review") => {
+    setBusyTaskId(taskId); setError("");
+    try { await onTaskResponse(taskId, response); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Your response could not be saved"); }
+    finally { setBusyTaskId(""); }
+  };
+
+  return <main className="post-meeting-shell">
+    <div className="post-meeting-glow" />
+    <header><VaartaXBrand priority /><span><Check size={16} /> Meeting completed</span></header>
+    <section className="post-meeting-card">
+      <div className="post-meeting-progress" aria-label="Post-meeting review progress">
+        <span className={step === "tasks" ? "active" : "complete"}><i>{step === "tasks" ? "1" : <Check size={13} />}</i> Your tasks</span>
+        <b />
+        <span className={step === "decisions" ? "active" : ""}><i>2</i> Decisions</span>
+      </div>
+      {step === "tasks" ? <>
+        <div className="post-meeting-heading"><span><CheckSquare2 size={22} /></span><div><small>{room.meeting.title}</small><h1>Your assigned tasks</h1><p>Accept each task or request a review before continuing.</p></div></div>
+        <div className="post-task-list">{assignedTasks.length ? assignedTasks.map((task) => <article key={task.id}>
+          <div><strong>{task.title}</strong><p><Clock3 size={14} /> {formatPostMeetingDeadline(task.deadline)}</p><small>Assigned by {task.createdByName || "meeting Outcome Manager"}</small></div>
+          {task.status === "pending_acceptance" ? <div><button className="accept" disabled={busyTaskId === task.id} onClick={() => void respond(task.id, "accepted")}><Check size={15} /> Accept</button><button disabled={busyTaskId === task.id} onClick={() => void respond(task.id, "review")}><RefreshCw size={15} /> Request review</button></div> : <em className={`post-task-status ${task.status}`}>{task.status === "accepted" ? "Accepted" : task.status === "changes_requested" ? "Review requested" : task.status.replaceAll("_", " ")}</em>}
+        </article>) : <div className="post-meeting-empty"><CheckSquare2 size={25} /><strong>No tasks assigned to you</strong><p>You can continue to review the meeting decisions.</p></div>}</div>
+        {error ? <p className="post-meeting-error">{error}</p> : null}
+        <footer><span>{pendingTasks.length ? `${pendingTasks.length} task response${pendingTasks.length === 1 ? "" : "s"} remaining` : "Your task review is complete"}</span><button className="btn btn-primary" disabled={pendingTasks.length > 0 || Boolean(busyTaskId)} onClick={() => setStep("decisions")}>Continue to decisions <ArrowRight size={16} /></button></footer>
+      </> : <>
+        <div className="post-meeting-heading"><span><Gavel size={22} /></span><div><small>{room.meeting.title}</small><h1>Meeting decisions</h1><p>All confirmed decisions recorded during this meeting.</p></div></div>
+        <div className="post-decision-list">{room.decisions.length ? room.decisions.map((decision) => <article key={decision.id}><span><Gavel size={17} /></span><div><strong>{decision.title}</strong><p><UserRound size={14} /> Finalized by {decision.decisionOwner || decision.createdByName || "Meeting participants"}</p><small><Clock3 size={13} /> {formatDecisionMoment(decision)}</small></div></article>) : <div className="post-meeting-empty"><Gavel size={25} /><strong>No confirmed decisions</strong><p>No decisions were finalized during this meeting.</p></div>}</div>
+        <footer><button className="btn btn-glass" onClick={() => setStep("tasks")}>Back to tasks</button><Link className="btn btn-primary" href="/"><Home size={16} /> Go to home</Link></footer>
+      </>}
+    </section>
+  </main>;
+}
+
+function formatDecisionMoment(decision: RoomDecision) {
+  if (decision.sourceTimestamp && /^\d{1,2}:\d{2}(?::\d{2})?$/.test(decision.sourceTimestamp)) return `Meeting timestamp ${decision.sourceTimestamp}`;
+  return `Recorded ${formatDateTime(decision.createdAt)}`;
+}
+
+function formatPostMeetingDeadline(deadline: string | null) {
+  if (!deadline) return "No deadline assigned";
+  const parsed = toUtcDate(deadline);
+  return Number.isNaN(parsed.getTime()) ? deadline : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
+}
+
 function HostMediaControls({ participants, waitingParticipants, onAdmit, currentParticipantId, micOn, cameraOn, onToggleMyMic, onToggleMyCamera, onControl, onRemove, onClose }: { participants: Participant[]; waitingParticipants: Participant[]; onAdmit: (id: string) => Promise<void>; currentParticipantId: string; micOn: boolean; cameraOn: boolean; onToggleMyMic: () => Promise<void>; onToggleMyCamera: () => Promise<void>; onControl: (target: string, command: "mute" | "camera_off" | "request_unmute" | "request_camera_on") => Promise<void>; onRemove: (id: string) => Promise<void>; onClose: () => void }) {
   const others = participants.filter((person) => person.id !== currentParticipantId).sort((a, b) => Number(b.handRaised) - Number(a.handRaised));
   return <section className="host-controls-popover"><header><div><UserCog size={19} /><span><strong>Host media controls</strong><small>Manage active participants</small></span></div><button className="vx-icon" onClick={onClose} aria-label="Close host controls"><X size={17} /></button></header>{waitingParticipants.length ? <div className="waiting-participant-list"><strong>Waiting for admission</strong><div className="waiting-bulk-controls"><button onClick={() => void Promise.all(waitingParticipants.map((person) => onControl(person.id, "mute")))}><MicOff size={13} /> Mute all before admitting</button><button onClick={() => void Promise.all(waitingParticipants.map((person) => onControl(person.id, "camera_off")))}><CameraOff size={13} /> Cameras off before admitting</button></div>{waitingParticipants.map((person) => <article key={person.id}><span className="profile-initials">{initials(person.displayName)}</span><div><strong>{person.displayName}</strong><small>Waiting room · {person.micOn ? "Mic on" : "Muted"} · {person.cameraOn ? "Camera on" : "Camera off"}</small></div><div className="waiting-actions"><button className="media-icon" onClick={() => void onControl(person.id, person.micOn ? "mute" : "request_unmute")} aria-label={person.micOn ? `Mute ${person.displayName}` : `Ask ${person.displayName} to unmute`}>{person.micOn ? <Mic size={14} /> : <MicOff size={14} />}</button><button className="media-icon" onClick={() => void onControl(person.id, person.cameraOn ? "camera_off" : "request_camera_on")} aria-label={person.cameraOn ? `Switch off ${person.displayName}'s camera` : `Ask ${person.displayName} to switch on camera`}>{person.cameraOn ? <Camera size={14} /> : <CameraOff size={14} />}</button><button className="btn btn-primary compact" onClick={() => void onAdmit(person.id)}>Admit</button></div></article>)}</div> : null}<div className="host-own-controls"><span><strong>My microphone and camera</strong><small>Control your own devices separately</small></span><button className={`media-chip ${micOn ? "on" : "off"}`} onClick={() => void onToggleMyMic()}>{micOn ? <Mic size={14} /> : <MicOff size={14} />}{micOn ? "Mute me" : "Unmute me"}</button><button className={`media-chip ${cameraOn ? "on" : "off"}`} onClick={() => void onToggleMyCamera()}>{cameraOn ? <Camera size={14} /> : <CameraOff size={14} />}{cameraOn ? "Camera off" : "Camera on"}</button></div>{others.length ? <><div className="host-all-controls"><button onClick={() => void onControl("all", "mute")}><MicOff size={15} /> Mute everyone</button><button onClick={() => void onControl("all", "request_unmute")}><Mic size={15} /> Ask all to unmute</button><button onClick={() => void onControl("all", "camera_off")}><CameraOff size={15} /> Cameras off</button><button onClick={() => void onControl("all", "request_camera_on")}><Camera size={15} /> Ask cameras on</button></div><div className="host-participant-list">{others.map((person) => <article key={person.id}><span className="profile-initials">{initials(person.displayName)}</span><div><strong>{person.displayName}</strong><small>{person.micOn ? "Mic on" : "Muted"} · {person.cameraOn ? "Camera on" : "Camera off"}</small></div><button className="media-icon" onClick={() => void onControl(person.id, person.micOn ? "mute" : "request_unmute")} aria-label={person.micOn ? `Mute ${person.displayName}` : `Ask ${person.displayName} to unmute`}>{person.micOn ? <Mic size={15} /> : <MicOff size={15} />}</button><button className="media-icon" onClick={() => void onControl(person.id, person.cameraOn ? "camera_off" : "request_camera_on")} aria-label={person.cameraOn ? `Switch off ${person.displayName}'s camera` : `Ask ${person.displayName} to switch on camera`}>{person.cameraOn ? <Camera size={15} /> : <CameraOff size={15} />}</button><button className="media-icon remove-participant" onClick={() => void onRemove(person.id)} aria-label={`Remove ${person.displayName}`}><Trash2 size={15} /></button></article>)}</div></> : <div className="host-controls-empty"><Users size={22} /><p>Participant controls will appear when someone joins.</p></div>}<footer>VaartaX can mute or switch off cameras immediately. Browsers require each participant to approve turning a microphone or camera back on, so those controls send a compulsory prompt before entry or during the meeting.</footer></section>;
