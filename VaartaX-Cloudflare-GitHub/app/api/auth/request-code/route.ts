@@ -45,7 +45,14 @@ export async function POST(request: Request) {
       expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
     });
 
-    const status = await sendAuthCode({ to: email, code, mode });
+    let status: Awaited<ReturnType<typeof sendAuthCode>>;
+    try {
+      status = await sendAuthCode({ to: email, code, mode });
+    } catch {
+      // A transport exception must use the same cleanup as a returned failure.
+      // Never retain an unsent challenge that would block the next request.
+      status = "failed";
+    }
     if (status !== "sent") {
       await db.delete(authCodes).where(eq(authCodes.id, id));
       const error = status === "not_configured"
@@ -68,3 +75,4 @@ function makeCode() {
   const value = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
   return value.toString().padStart(6, "0");
 }
+
