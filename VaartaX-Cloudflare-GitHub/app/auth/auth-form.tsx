@@ -14,6 +14,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   const [password, setPassword] = useState("");
   const [recoveryCode, setRecoveryCode] = useState("");
   const [emailCode, setEmailCode] = useState("");
+  const [emailCodeSent, setEmailCodeSent] = useState(false);
   const [newRecoveryCode, setNewRecoveryCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -40,7 +41,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   });
   const login = (event: FormEvent) => submit(event, "/api/auth/login", { email, password }, () => window.location.assign("/"));
   const verifyRecovery = (event: FormEvent) => submit(event, "/api/auth/recovery/verify", { email, recoveryCode }, () => setStep("reset"));
-  const sendLegacyCode = (event: FormEvent) => submit(event, "/api/auth/request-code", { email, mode: "login" }, () => setStep("legacy-code"));
+  const sendLegacyCode = (event: FormEvent) => submit(event, "/api/auth/request-code", { email, mode: "login" }, () => setEmailCodeSent(true));
   const verifyLegacyCode = (event: FormEvent) => submit(event, "/api/auth/verify", { email, code: emailCode, mode: "login" }, () => window.location.assign("/"));
   const resetPassword = (event: FormEvent) => submit(event, "/api/auth/recovery/reset", { password }, data => {
     setNewRecoveryCode(data.recoveryCode); setStep("success");
