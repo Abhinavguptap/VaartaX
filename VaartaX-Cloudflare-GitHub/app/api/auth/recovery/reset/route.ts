@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { getDb } from "@/db";
-import { authSessions, passwordResets, users } from "@/db/schema";
+import { authCredentials, authSessions, passwordResets } from "@/db/schema";
 import { randomToken, sessionCookie, sha256 } from "@/app/auth";
 import { createRecoveryCode, hashPassword, hashRecoveryCode, isValidPassword } from "@/app/password-security";
 import { routeError } from "@/lib/route-response";
@@ -29,11 +29,11 @@ export async function POST(request: Request) {
 
     const recoveryCode = createRecoveryCode();
     const now = new Date().toISOString();
-    await db.update(users).set({
+    await db.update(authCredentials).set({
       passwordHash: await hashPassword(password),
       recoveryCodeHash: await hashRecoveryCode(reset.email, recoveryCode),
       updatedAt: now,
-    }).where(eq(users.email, reset.email));
+    }).where(eq(authCredentials.email, reset.email));
     await db.update(passwordResets).set({ usedAt: now }).where(eq(passwordResets.id, reset.id));
     await db.delete(authSessions).where(eq(authSessions.email, reset.email));
 
