@@ -216,3 +216,27 @@ export const recordings = sqliteTable(
   },
   (table) => [index("recordings_owner_created_idx").on(table.ownerEmail, table.createdAt)],
 );
+
+
+export const passwordResets = sqliteTable(
+  "password_resets",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    usedAt: text("used_at"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    uniqueIndex("password_resets_token_hash_idx").on(table.tokenHash),
+    index("password_resets_email_created_idx").on(table.email, table.createdAt),
+  ],
+);
+
+export const authCredentials = sqliteTable("auth_credentials", {
+  email: text("email").primaryKey(),
+  passwordHash: text("password_hash").notNull(),
+  recoveryCodeHash: text("recovery_code_hash").notNull(),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
