@@ -11,7 +11,7 @@ export async function POST(request: Request) {
     const email = body.email?.trim().toLowerCase() ?? "";
     const displayName = body.displayName?.trim().replace(/\s+/g, " ").slice(0, 80) ?? "";
     const password = body.password ?? "";
-    if (!/^[^\s@]+@[^\s@]+\\.[^\s@]+$/.test(email)) return Response.json({ error: "Enter a valid email address." }, { status: 400 });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: "Enter a valid email address." }, { status: 400 });
     if (displayName.length < 2) return Response.json({ error: "Enter your name." }, { status: 400 });
     if (!isValidPassword(password)) return Response.json({ error: "Use a password between 12 and 128 characters." }, { status: 400 });
 
