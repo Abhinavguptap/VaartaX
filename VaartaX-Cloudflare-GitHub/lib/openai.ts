@@ -1,11 +1,11 @@
 import { getRuntimeEnv } from "@/lib/runtime-env";
 
-type LocalAiConfig = {
-  baseUrl: string;
-  token: string;
-  ollamaModel: string;
-  whisperModel: string;
+type CloudflareAI = {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
 };
+
+const TEXT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo";
 
 export async function askMeetingAI(input: {
   question: string;
@@ -15,7 +15,7 @@ export async function askMeetingAI(input: {
   decisions: Array<{ title: string; decisionOwner: string }>;
 }) {
   const context = JSON.stringify({ meeting: input.title, transcript: input.transcript.slice(-160), tasks: input.tasks, decisions: input.decisions });
-  return localAiText({
+  return cloudflareText({
     systemInstruction: "You are VaartaX, a precise meeting copilot. Answer only from the supplied meeting record. If the record does not contain the answer, say so. Keep the response concise and identify relevant speakers, decisions, and action owners.",
     prompt: `Meeting record:\n${context}\n\nQuestion: ${input.question}`,
     maxOutputTokens: 500,
@@ -26,7 +26,7 @@ export async function translateTranscriptToEnglish(content: string): Promise<str
   const cleanedContent = content.trim();
   if (!cleanedContent) return "";
   try {
-    return await localAiText({
+    return await cloudflareText({
       systemInstruction: [
         "You are VaartaX's live transcript normalizer.",
         "Return only clear and faithful English transcript text.",
@@ -37,13 +37,27 @@ export async function translateTranscriptToEnglish(content: string): Promise<str
         "Return only the corrected English transcript.",
       ].join(" "),
       prompt: cleanedContent,
-      maxOutputTokens: 160,
-      contextTokens: 1024,
+      maxOutputTokens: 220,
     });
   } catch (error) {
     console.error("Transcript normalization failed:", error);
     throw new Error("English transcription is temporarily unavailable; VaartaX will retry this speech line");
   }
+}
+
+export async function detectAndTranslateText(content: string, targetLanguage = "en"): Promise<{ detectedLanguage: string; translatedText: string }> {
+  const cleaned = content.trim();
+  if (!cleaned) return { detectedLanguage: "unknown", translatedText: "" };
+  return cloudflareJson({
+    systemInstruction: "Detect the language of the supplied text and translate it faithfully into the requested target language. Preserve names, numbers, dates, commitments and technical terms. Return only the requested JSON object.",
+    prompt: JSON.stringify({ text: cleaned, targetLanguage }),
+    maxOutputTokens: 500,
+    schema: {
+      type: "object", additionalProperties: false,
+      properties: { detectedLanguage: { type: "string" }, translatedText: { type: "string" } },
+      required: ["detectedLanguage", "translatedText"],
+    },
+  });
 }
 
 export type ExtractedMeetingUpdates = {
@@ -57,22 +71,15 @@ export type ProcessedRecording = {
   decisions: Array<{ title: string; owner: string; evidenceTimestamp: string | null }>;
 };
 
-type WhisperResponse = { text?: string; segments?: Array<{ start?: number; end?: number; text?: string }> };
+type WhisperResponse = { text?: string; language?: string; segments?: Array<{ start?: number; end?: number; text?: string }> };
 
 export async function processRecordingFile(input: { file: File; title: string; platform: string }): Promise<ProcessedRecording> {
-  const config = localAiConfig();
-  const form = new FormData();
-  form.append("file", input.file, input.file.name);
-  form.append("model", config.whisperModel);
-  form.append("language", "auto");
-  form.append("response_format", "verbose_json");
-  const response = await fetch(`${config.baseUrl}/v1/audio/transcriptions`, {
-    method: "POST",
-    headers: authorizationHeaders(config),
-    body: form,
+  const audio = new Uint8Array(await input.file.arrayBuffer());
+  const whisper = await cloudflareRun<WhisperResponse>(WHISPER_MODEL, {
+    audio: bytesToBase64(audio),
+    task: "transcribe",
+    vad_filter: true,
   });
-  if (!response.ok) throw await localAiHttpError(response, "Whisper transcription");
-  const whisper = (await response.json()) as WhisperResponse;
   const transcript = (whisper.segments ?? []).map((segment) => ({
     speaker: "Speaker",
     timestamp: typeof segment.start === "number" ? formatTimestamp(segment.start) : null,
@@ -81,9 +88,9 @@ export async function processRecordingFile(input: { file: File; title: string; p
   if (!transcript.length && cleanText(whisper.text)) transcript.push({ speaker: "Speaker", timestamp: null, content: cleanText(whisper.text) });
   if (!transcript.length) return { transcript: [], tasks: [], decisions: [] };
   const record = transcript.map((segment) => `${segment.timestamp ? `[${segment.timestamp}] ` : ""}${segment.speaker}: ${segment.content}`).join("\n").slice(0, 80_000);
-  const insights = await localAiJson<Pick<ProcessedRecording, "tasks" | "decisions">>({
-    systemInstruction: "You are VaartaX's recording analyst. Extract only explicit action commitments and confirmed decisions from the supplied Whisper transcript. Never invent names, owners, deadlines, tasks, decisions, or timestamps. Use an evidence timestamp only when it appears in the transcript. Return empty arrays when nothing qualifies.",
-    prompt: `Meeting title: ${JSON.stringify(input.title)}\nPlatform: ${JSON.stringify(input.platform)}\nTranscript:\n${record}`,
+  const insights = await cloudflareJson<Pick<ProcessedRecording, "tasks" | "decisions">>({
+    systemInstruction: "You are VaartaX's recording analyst. Extract only explicit action commitments and confirmed decisions from the supplied transcript. Never invent names, owners, deadlines, tasks, decisions, or timestamps. Use an evidence timestamp only when it appears in the transcript. Return empty arrays when nothing qualifies.",
+    prompt: `Meeting title: ${JSON.stringify(input.title)}\nPlatform: ${JSON.stringify(input.platform)}\nDetected audio language: ${whisper.language ?? "unknown"}\nTranscript:\n${record}`,
     maxOutputTokens: 2200,
     schema: recordingInsightsSchema,
   });
@@ -97,11 +104,8 @@ export async function extractMeetingUpdates(input: {
   existingTasks: Array<{ title: string; assignee: string }>;
   existingDecisions: Array<{ title: string; decisionOwner: string }>;
 }): Promise<ExtractedMeetingUpdates> {
-  // A small rolling window is both faster on local CPUs and less likely to
-  // rediscover an old commitment. Existing outcomes are still included for
-  // semantic duplicate checks.
   const record = JSON.stringify({ meeting: input.title, participants: input.participants, existingTasks: input.existingTasks.slice(-100), existingDecisions: input.existingDecisions.slice(-100), transcript: input.transcript.slice(-48) });
-  const parsed = await localAiJson<ExtractedMeetingUpdates>({
+  const parsed = await cloudflareJson<ExtractedMeetingUpdates>({
     systemInstruction: [
       "You are VaartaX's real-time accountability extractor, acting like an experienced chief of staff.",
       "Understand intent rather than spotting keywords.",
@@ -118,67 +122,60 @@ export async function extractMeetingUpdates(input: {
       "Confidence must reflect how explicit and unambiguous the commitment is.",
     ].join(" "),
     prompt: `Analyze this current meeting record:\n${record}`,
-    maxOutputTokens: 450,
-    contextTokens: 2048,
+    maxOutputTokens: 900,
     schema: extractionSchema,
   });
   return { tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [], decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [] };
 }
 
-function localAiConfig(): LocalAiConfig {
-  const runtime = getRuntimeEnv();
-  const baseUrl = (runtime.LOCAL_AI_BASE_URL ?? process.env.LOCAL_AI_BASE_URL ?? "").trim().replace(/\/+$/, "");
-  const token = (runtime.LOCAL_AI_TOKEN ?? process.env.LOCAL_AI_TOKEN ?? "").trim();
-  if (!baseUrl || !token) throw new AiNotConfiguredError();
-  return {
-    baseUrl,
-    token,
-    ollamaModel: (runtime.OLLAMA_MODEL ?? process.env.OLLAMA_MODEL ?? "qwen2.5:3b").trim(),
-    whisperModel: (runtime.WHISPER_MODEL ?? process.env.WHISPER_MODEL ?? "small").trim(),
-  };
-}
-
-async function localAiText(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; contextTokens?: number }): Promise<string> {
-  return localAiChat(input);
-}
-
-async function localAiJson<T>(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; contextTokens?: number; schema: Record<string, unknown> }): Promise<T> {
-  const text = await localAiChat(input);
-  try { return JSON.parse(stripCodeFence(text)) as T; }
-  catch { throw new Error("Local AI returned invalid structured data"); }
-}
-
-async function localAiChat(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; contextTokens?: number; schema?: Record<string, unknown> }): Promise<string> {
-  const config = localAiConfig();
-  const response = await fetch(`${config.baseUrl}/api/chat`, {
-    method: "POST",
-    headers: { ...authorizationHeaders(config), "content-type": "application/json" },
-    body: JSON.stringify({
-      model: config.ollamaModel,
-      stream: false,
-      messages: [{ role: "system", content: input.systemInstruction }, { role: "user", content: input.prompt }],
-      ...(input.schema ? { format: input.schema } : {}),
-      keep_alive: "30m",
-      options: { temperature: 0, num_predict: input.maxOutputTokens, num_ctx: input.contextTokens ?? 3072 },
-    }),
+async function cloudflareText(input: { systemInstruction: string; prompt: string; maxOutputTokens: number }): Promise<string> {
+  const result = await cloudflareRun<{ response?: string }>(TEXT_MODEL, {
+    messages: [{ role: "system", content: input.systemInstruction }, { role: "user", content: input.prompt }],
+    max_tokens: input.maxOutputTokens,
+    temperature: 0,
   });
-  if (!response.ok) throw await localAiHttpError(response, "Ollama request");
-  const result = (await response.json()) as { message?: { content?: string }; error?: string };
-  const text = result.message?.content?.trim();
-  if (!text) throw new Error(result.error || "Ollama returned an empty response");
-  return text;
+  const response = typeof result.response === "string" ? result.response.trim() : "";
+  if (!response) throw new Error("Cloudflare Workers AI returned an empty response");
+  return response;
 }
 
-function authorizationHeaders(config: LocalAiConfig) { return { authorization: `Bearer ${config.token}` }; }
-
-async function localAiHttpError(response: Response, operation: string) {
-  const detail = (await response.text()).slice(0, 300);
-  if (response.status === 401 || response.status === 403) return new AiNotConfiguredError("The local AI gateway token is invalid");
-  if (response.status === 429) return new AiRateLimitedError();
-  return new Error(`${operation} failed (${response.status})${detail ? `: ${detail}` : ""}`);
+async function cloudflareJson<T>(input: { systemInstruction: string; prompt: string; maxOutputTokens: number; schema: Record<string, unknown> }): Promise<T> {
+  const result = await cloudflareRun<{ response?: unknown }>(TEXT_MODEL, {
+    messages: [{ role: "system", content: input.systemInstruction }, { role: "user", content: input.prompt }],
+    max_tokens: input.maxOutputTokens,
+    temperature: 0,
+    response_format: { type: "json_schema", json_schema: { name: "vaartax_response", strict: true, schema: input.schema } },
+  });
+  const value = result.response;
+  if (value && typeof value === "object") return value as T;
+  if (typeof value === "string") {
+    try { return JSON.parse(stripCodeFence(value)) as T; }
+    catch { throw new Error("Cloudflare AI returned invalid structured data"); }
+  }
+  throw new Error("Cloudflare AI returned an empty structured response");
 }
 
-function stripCodeFence(value: string) { return value.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim(); }
+async function cloudflareRun<T>(model: string, input: Record<string, unknown>): Promise<T> {
+  const ai = getRuntimeEnv().AI;
+  if (!ai) throw new AiNotConfiguredError();
+  try {
+    return await ai.run(model, input) as T;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Cloudflare AI request failed";
+    if (/429|rate.?limit|quota|neurons/i.test(message)) throw new AiRateLimitedError();
+    throw new Error(`Cloudflare Workers AI request failed: ${message.slice(0, 240)}`);
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+function stripCodeFence(value: string) { return value.replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "").trim(); }
 function cleanText(value: unknown) { return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : ""; }
 function formatTimestamp(seconds: number) {
   const whole = Math.max(0, Math.floor(seconds));
@@ -214,11 +211,11 @@ const recordingInsightsSchema: Record<string, unknown> = {
 
 export class AiNotConfiguredError extends Error {
   status = 503;
-  constructor(message = "Configure LOCAL_AI_BASE_URL and LOCAL_AI_TOKEN to enable VaartaX AI") { super(message); }
+  constructor(message = "Cloudflare Workers AI is not configured. Add the AI binding to this Worker.") { super(message); }
 }
 
 export class AiRateLimitedError extends Error {
   status = 429;
   code = "AI_RATE_LIMITED";
-  constructor() { super("The local AI gateway is busy. VaartaX will retry automatically."); }
+  constructor() { super("Cloudflare Workers AI is busy or its usage allowance has been reached. VaartaX will retry automatically."); }
 }
