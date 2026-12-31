@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { authCredentials, authSessions, meetings, users } from "@/db/schema";
 import { randomToken, sessionCookie, sha256 } from "@/app/auth";
@@ -24,14 +24,13 @@ export async function POST(request: Request) {
       const [credential] = await db.select({ email: authCredentials.email }).from(authCredentials).where(eq(authCredentials.email, email)).limit(1);
       const [session] = await db.select({ id: authSessions.id }).from(authSessions).where(eq(authSessions.email, email)).limit(1);
       const [meeting] = await db.select({ id: meetings.id }).from(meetings).where(eq(meetings.ownerEmail, email)).limit(1);
-      const createdAt = Date.parse(existing.createdAt);
-      const isRecentEmptyOrphan = !credential && !session && !meeting && Number.isFinite(createdAt) && Date.now() - createdAt <= 30 * 60_000;
-      if (!isRecentEmptyOrphan) {
+      // A user row with no password credentials, no active session and no
+      // meetings is an incomplete signup, not a usable account. Permit retry.
+      const isIncompleteSignup = !credential && !session && !meeting;
+      if (!isIncompleteSignup) {
         return Response.json({ error: "An account already exists for this email. Please log in or use account recovery." }, { status: 409 });
       }
-      // A failed signup from the last 30 minutes can leave only a bare users
-      // row. Remove that empty orphan so the same person can retry registration.
-      await db.delete(users).where(and(eq(users.email, email), gt(users.createdAt, new Date(Date.now() - 30 * 60_000).toISOString())));
+      await db.delete(users).where(eq(users.email, email));
     }
 
     const recoveryCode = createRecoveryCode();
