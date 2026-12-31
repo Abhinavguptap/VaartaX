@@ -24,7 +24,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
     window.history.replaceState(null, "", `/auth?mode=${next}`);
   };
 
-  async function submit(event: FormEvent, url: string, body: object, onSuccess: (data: any) => void) {
+  async function submit(event: FormEvent, url: string, body: object, onSuccess: (data: { error?: string; recoveryCode?: string }) => void) {
     event.preventDefault(); setLoading(true); setError("");
     try {
       const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -36,7 +36,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   }
 
   const register = (event: FormEvent) => submit(event, "/api/auth/register", { email, displayName, password }, data => {
-    setNewRecoveryCode(data.recoveryCode); setStep("success");
+    setNewRecoveryCode(data.recoveryCode ?? ""); setStep("success");
   });
   const login = (event: FormEvent) => submit(event, "/api/auth/login", { email, password }, () => window.location.assign("/"));
   const verifyRecovery = (event: FormEvent) => submit(event, "/api/auth/recovery/verify", { email, recoveryCode }, () => setStep("reset"));
