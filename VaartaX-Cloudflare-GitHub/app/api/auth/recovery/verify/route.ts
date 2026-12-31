@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { passwordResets, users } from "@/db/schema";
+import { authCredentials, passwordResets } from "@/db/schema";
 import { randomToken, sha256 } from "@/app/auth";
 import { hashRecoveryCode } from "@/app/password-security";
 import { routeError } from "@/lib/route-response";
@@ -16,7 +16,7 @@ export async function POST(request: Request) {
       return Response.json({ error: "Enter your registered email and recovery code." }, { status: 400 });
     }
     const db = getDb();
-    const [user] = await db.select({ recoveryCodeHash: users.recoveryCodeHash }).from(users).where(eq(users.email, email)).limit(1);
+    const [user] = await db.select({ recoveryCodeHash: authCredentials.recoveryCodeHash }).from(authCredentials).where(eq(authCredentials.email, email)).limit(1);
     const submitted = await hashRecoveryCode(email, recoveryCode);
     if (!user?.recoveryCodeHash || user.recoveryCodeHash !== submitted) {
       return Response.json({ error: "Email or recovery code is incorrect." }, { status: 400 });
