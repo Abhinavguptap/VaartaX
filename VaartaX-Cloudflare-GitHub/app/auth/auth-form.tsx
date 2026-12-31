@@ -4,7 +4,7 @@ import { FormEvent, useState } from "react";
 import { ArrowRight, KeyRound, LoaderCircle, LockKeyhole, Mail, ShieldCheck, UserRound, Copy, Check } from "lucide-react";
 
 type Mode = "login" | "signup";
-type Step = "details" | "forgot" | "recovery" | "reset" | "success";
+type Step = "details" | "forgot" | "recovery" | "reset" | "legacy-code" | "success";
 
 export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   const [mode, setMode] = useState<Mode>(initialMode);
@@ -13,6 +13,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [recoveryCode, setRecoveryCode] = useState("");
+  const [emailCode, setEmailCode] = useState("");
   const [newRecoveryCode, setNewRecoveryCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -39,6 +40,8 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   });
   const login = (event: FormEvent) => submit(event, "/api/auth/login", { email, password }, () => window.location.assign("/"));
   const verifyRecovery = (event: FormEvent) => submit(event, "/api/auth/recovery/verify", { email, recoveryCode }, () => setStep("reset"));
+  const sendLegacyCode = (event: FormEvent) => submit(event, "/api/auth/request-code", { email, mode: "login" }, () => setStep("legacy-code"));
+  const verifyLegacyCode = (event: FormEvent) => submit(event, "/api/auth/verify", { email, code: emailCode, mode: "login" }, () => window.location.assign("/"));
   const resetPassword = (event: FormEvent) => submit(event, "/api/auth/recovery/reset", { password }, data => {
     setNewRecoveryCode(data.recoveryCode); setStep("success");
   });
@@ -73,7 +76,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
             {error && <p className="form-error">{error}</p>}
             <button className="btn btn-primary full" disabled={loading}>{loading ? <><LoaderCircle className="spin" size={17}/> Please wait…</> : <>{mode === "signup" ? "Create account" : "Log in"} <ArrowRight size={17}/></>}</button>
           </form>
-          {mode === "login" && <button type="button" className="auth-text-button" onClick={()=>{setStep("forgot");setError("");}}>Forgot password?</button>}
+          {mode === "login" && <><button type="button" className="auth-text-button" onClick={()=>{setStep("forgot");setError("");}}>Forgot password?</button><button type="button" className="auth-text-button" onClick={()=>{setStep("legacy-code");setError("");}}>Log in with email verification (existing accounts)</button></>}
         </> : step === "forgot" || step === "recovery" ? <form className="auth-form" onSubmit={verifyRecovery}>
           <label><span><Mail size={16}/> Registered email</span><input type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="you@company.com"/></label>
           <label><span><KeyRound size={16}/> Recovery code</span><input value={recoveryCode} onChange={e=>setRecoveryCode(e.target.value.toUpperCase())} required placeholder="VTX-XXXX-XXXX-XXXX-XXXX"/></label>
