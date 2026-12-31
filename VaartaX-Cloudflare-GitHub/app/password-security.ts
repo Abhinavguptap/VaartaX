@@ -1,6 +1,6 @@
 import { sha256 } from "@/app/auth";
 
-const PBKDF2_ITERATIONS = 210_000;
+const PBKDF2_ITERATIONS = 100_000;
 
 function encode(bytes: Uint8Array): string {
   let binary = "";
