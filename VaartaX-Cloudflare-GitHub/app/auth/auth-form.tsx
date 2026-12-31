@@ -1,93 +1,92 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { ArrowRight, KeyRound, LoaderCircle, Mail, ShieldCheck, UserRound } from "lucide-react";
+import { ArrowRight, KeyRound, LoaderCircle, LockKeyhole, Mail, ShieldCheck, UserRound, Copy, Check } from "lucide-react";
 
 type Mode = "login" | "signup";
+type Step = "details" | "forgot" | "recovery" | "reset" | "success";
 
 export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   const [mode, setMode] = useState<Mode>(initialMode);
-  const [step, setStep] = useState<"details" | "code">("details");
+  const [step, setStep] = useState<Step>("details");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [newRecoveryCode, setNewRecoveryCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
 
   const switchMode = (next: Mode) => {
-    setMode(next);
-    setStep("details");
-    setCode("");
-    setError("");
+    setMode(next); setStep("details"); setError(""); setPassword("");
     window.history.replaceState(null, "", `/auth?mode=${next}`);
   };
 
-  const requestCode = async (event: FormEvent) => {
-    event.preventDefault();
-    setLoading(true);
-    setError("");
+  async function submit(event: FormEvent, url: string, body: object, onSuccess: (data: any) => void) {
+    event.preventDefault(); setLoading(true); setError("");
     try {
-      const response = await fetch("/api/auth/request-code", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, displayName, mode }),
-      });
-      const body = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(body.error ?? "Could not send the code");
-      setStep("code");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not send the code");
-    } finally {
-      setLoading(false);
-    }
-  };
+      const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Request failed");
+      onSuccess(data);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Request failed"); }
+    finally { setLoading(false); }
+  }
 
-  const verify = async (event: FormEvent) => {
-    event.preventDefault();
-    setLoading(true);
-    setError("");
-    try {
-      const response = await fetch("/api/auth/verify", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, code, mode }),
-      });
-      const body = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(body.error ?? "Verification failed");
-      window.location.assign("/");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Verification failed");
-      setLoading(false);
-    }
+  const register = (event: FormEvent) => submit(event, "/api/auth/register", { email, displayName, password }, data => {
+    setNewRecoveryCode(data.recoveryCode); setStep("success");
+  });
+  const login = (event: FormEvent) => submit(event, "/api/auth/login", { email, password }, () => window.location.assign("/"));
+  const verifyRecovery = (event: FormEvent) => submit(event, "/api/auth/recovery/verify", { email, recoveryCode }, () => setStep("reset"));
+  const resetPassword = (event: FormEvent) => submit(event, "/api/auth/recovery/reset", { password }, data => {
+    setNewRecoveryCode(data.recoveryCode); setStep("success");
+  });
+
+  const copyCode = async () => {
+    await navigator.clipboard.writeText(newRecoveryCode);
+    setCopied(true);
   };
 
   return (
     <section className="auth-card">
-      <span className="hero-kicker"><ShieldCheck size={14} /> Secure email verification</span>
-      <h1>{mode === "signup" ? "Create your account" : "Welcome back"}</h1>
-      <p>{step === "details" ? (mode === "signup" ? "Start your private VaartaX workspace." : "Log in using your verified email.") : `We sent a 6-digit code to ${email}.`}</p>
-
-      <div className="auth-tabs" aria-label="Account mode">
-        <button className={mode === "login" ? "active" : ""} onClick={() => switchMode("login")}>Existing user</button>
-        <button className={mode === "signup" ? "active" : ""} onClick={() => switchMode("signup")}>New account</button>
-      </div>
-
-      {step === "details" ? (
-        <form className="auth-form" onSubmit={requestCode}>
-          {mode === "signup" ? <label><span><UserRound size={16} /> Your name</span><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} autoComplete="name" maxLength={80} required placeholder="Abhinav Gupta" /></label> : null}
-          <label><span><Mail size={16} /> Email address</span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required placeholder="you@company.com" /></label>
-          {error ? <p className="form-error">{error}</p> : null}
-          <button className="btn btn-primary full" disabled={loading}>{loading ? <><LoaderCircle className="spin" size={17} /> Sending…</> : <>Send verification code <ArrowRight size={17} /></>}</button>
-        </form>
-      ) : (
-        <form className="auth-form" onSubmit={verify}>
-          <label><span><KeyRound size={16} /> Verification code</span><input className="code-input" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} autoComplete="one-time-code" required placeholder="000000" autoFocus /></label>
-          {error ? <p className="form-error">{error}</p> : null}
-          <button className="btn btn-primary full" disabled={loading || code.length !== 6}>{loading ? <><LoaderCircle className="spin" size={17} /> Verifying…</> : <>Continue to VaartaX <ArrowRight size={17} /></>}</button>
-          <button type="button" className="btn btn-quiet full" onClick={() => { setStep("details"); setCode(""); setError(""); }}>Use a different email</button>
-        </form>
-      )}
-      <small className="auth-privacy">Passwords are not stored. Codes expire after 10 minutes and can be used only once.</small>
+      <span className="hero-kicker"><ShieldCheck size={14} /> Secure VaartaX account</span>
+      {step === "success" ? <>
+        <h1>Save your recovery code</h1>
+        <p>This code is shown only once. Store it somewhere private. You will need it if you forget your password.</p>
+        <div className="recovery-code-display">{newRecoveryCode}</div>
+        <button type="button" className="btn btn-quiet full" onClick={copyCode}>{copied ? <Check size={16}/> : <Copy size={16}/>} {copied ? "Copied" : "Copy recovery code"}</button>
+        <button type="button" className="btn btn-primary full" style={{marginTop:10}} onClick={() => window.location.assign("/")}>Continue to VaartaX <ArrowRight size={17}/></button>
+        <small className="auth-privacy">Do not share this code. A new code replaces the previous one after a password reset.</small>
+      </> : <>
+        <h1>{step === "forgot" || step === "recovery" ? "Recover your account" : step === "reset" ? "Choose a new password" : mode === "signup" ? "Create your account" : "Welcome back"}</h1>
+        <p>{step === "details" ? (mode === "signup" ? "Create your VaartaX workspace with a secure password." : "Log in to your meeting workspace.") : step === "forgot" || step === "recovery" ? "Enter your registered email and the recovery code you saved." : "Choose a strong password you have not used before."}</p>
+        {step === "details" ? <>
+          <div className="auth-tabs" aria-label="Account mode">
+            <button className={mode === "login" ? "active" : ""} onClick={() => switchMode("login")}>Existing user</button>
+            <button className={mode === "signup" ? "active" : ""} onClick={() => switchMode("signup")}>New account</button>
+          </div>
+          <form className="auth-form" onSubmit={mode === "signup" ? register : login}>
+            {mode === "signup" && <label><span><UserRound size={16}/> Your name</span><input value={displayName} onChange={e=>setDisplayName(e.target.value)} autoComplete="name" maxLength={80} required placeholder="Your name"/></label>}
+            <label><span><Mail size={16}/> Email address</span><input type="email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="email" required placeholder="you@company.com"/></label>
+            <label><span><LockKeyhole size={16}/> Password</span><input type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete={mode === "signup" ? "new-password" : "current-password"} minLength={12} maxLength={128} required placeholder="At least 12 characters"/></label>
+            {error && <p className="form-error">{error}</p>}
+            <button className="btn btn-primary full" disabled={loading}>{loading ? <><LoaderCircle className="spin" size={17}/> Please wait…</> : <>{mode === "signup" ? "Create account" : "Log in"} <ArrowRight size={17}/></>}</button>
+          </form>
+          {mode === "login" && <button type="button" className="auth-text-button" onClick={()=>{setStep("forgot");setError("");}}>Forgot password?</button>}
+        </> : step === "forgot" || step === "recovery" ? <form className="auth-form" onSubmit={verifyRecovery}>
+          <label><span><Mail size={16}/> Registered email</span><input type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="you@company.com"/></label>
+          <label><span><KeyRound size={16}/> Recovery code</span><input value={recoveryCode} onChange={e=>setRecoveryCode(e.target.value.toUpperCase())} required placeholder="VTX-XXXX-XXXX-XXXX-XXXX"/></label>
+          {error && <p className="form-error">{error}</p>}
+          <button className="btn btn-primary full" disabled={loading}>{loading ? "Verifying…" : "Verify recovery code"}</button>
+          <button type="button" className="btn btn-quiet full" onClick={()=>{setStep("details");setError("");}}>Back to login</button>
+        </form> : <form className="auth-form" onSubmit={resetPassword}>
+          <label><span><LockKeyhole size={16}/> New password</span><input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength={12} maxLength={128} autoComplete="new-password" required placeholder="At least 12 characters"/></label>
+          {error && <p className="form-error">{error}</p>}
+          <button className="btn btn-primary full" disabled={loading}>{loading ? "Updating…" : "Reset password"}</button>
+        </form>}
+      </>}
+      <small className="auth-privacy">Passwords are securely hashed. Recovery codes are stored as hashes and cannot be retrieved.</small>
     </section>
   );
 }
