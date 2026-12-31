@@ -45,15 +45,10 @@ export async function POST(request: Request) {
       tokenHash: await sha256(token),
       expiresAt: expiresAt.toISOString(),
     });
-    return new Response(JSON.stringify({ ok: true, recoveryCode }), {
-      headers: {
-        "content-type": "application/json",
-        "set-cookie": [
-          sessionCookie(token, expiresAt),
-          `${RESET_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
-        ].join(", "),
-      },
-    });
+    const headers = new Headers({ "content-type": "application/json" });
+    headers.append("set-cookie", sessionCookie(token, expiresAt));
+    headers.append("set-cookie", `${RESET_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
+    return new Response(JSON.stringify({ ok: true, recoveryCode }), { headers });
   } catch (error) {
     return routeError(error);
   }
