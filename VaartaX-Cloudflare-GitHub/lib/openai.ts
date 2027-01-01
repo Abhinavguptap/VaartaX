@@ -144,7 +144,7 @@ async function cloudflareJson<T>(input: { systemInstruction: string; prompt: str
     messages: [{ role: "system", content: input.systemInstruction }, { role: "user", content: input.prompt }],
     max_tokens: input.maxOutputTokens,
     temperature: 0,
-    response_format: { type: "json_schema", json_schema: { name: "vaartax_response", strict: true, schema: input.schema } },
+    response_format: { type: "json_schema", json_schema: input.schema },
   });
   const value = result.response;
   if (value && typeof value === "object") return value as T;
@@ -211,11 +211,11 @@ const recordingInsightsSchema: Record<string, unknown> = {
 
 export class AiNotConfiguredError extends Error {
   status = 503;
-  constructor(message = "Cloudflare Workers AI is not configured. Add the AI binding to this Worker.") { super(message); }
+  constructor(message = "Cloudflare Workers AI is not configured. Enable the AI binding in the Cloudflare Worker settings and wrangler.jsonc.") { super(message); }
 }
 
 export class AiRateLimitedError extends Error {
   status = 429;
   code = "AI_RATE_LIMITED";
-  constructor() { super("Cloudflare Workers AI is busy or its usage allowance has been reached. VaartaX will retry automatically."); }
+  constructor() { super("Cloudflare Workers AI is busy or its usage allowance has been reached. Please retry in a few moments."); }
 }
