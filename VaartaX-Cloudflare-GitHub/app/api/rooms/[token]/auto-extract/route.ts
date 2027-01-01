@@ -37,6 +37,9 @@ export async function POST(_request: Request, context: { params: Promise<{ token
       existingTasks: taskRows,
       existingDecisions: decisionRows,
     });
+    const explicit = extractExplicitOutcomes(transcript, participantRows);
+    extracted.tasks = [...explicit.tasks, ...extracted.tasks];
+    extracted.decisions = [...explicit.decisions, ...extracted.decisions];
 
     const taskTitles = taskRows.map((task) => task.title);
     const decisionTitles = decisionRows.map((decision) => decision.title);
@@ -109,6 +112,35 @@ export async function POST(_request: Request, context: { params: Promise<{ token
   } catch (error) {
     return routeError(error);
   }
+}
+
+function extractExplicitOutcomes(
+  transcript: Array<{ speakerName: string; content: string; createdAt: string }>,
+  participantRows: Array<typeof participants.$inferSelect>,
+) {
+  const tasks: Array<{ title: string; assignee: string; assigneeEmail: string | null; deadline: string | null; confidence: number; evidence: string }> = [];
+  const decisions: Array<{ title: string; owner: string; confidence: number; evidence: string }> = [];
+  for (const segment of transcript) {
+    const evidence = clean(segment.content, 2000);
+    const speaker = participantRows.find((person) => normalize(person.displayName) === normalize(segment.speakerName));
+    const taskPatterns = [
+      /\b(?:please\s+)?(?:create|add|make|record)\s+(?:a\s+)?(?:new\s+)?task\s+(?:for\s+me\s+)?(?:to\s+)?(.+)/i,
+      /\b(?:i will|i'll|i am going to|i'm going to|let me)\s+(.+)/i,
+      /\b(?:remind me to|my action item is to|i am responsible for)\s+(.+)/i,
+    ];
+    for (const pattern of taskPatterns) {
+      const match = evidence.match(pattern);
+      const title = clean(match?.[1], 300).replace(/[.!?]+$/, "");
+      if (title.length >= 8) {
+        tasks.push({ title, assignee: speaker?.displayName ?? segment.speakerName, assigneeEmail: speaker?.email ?? null, deadline: null, confidence: 0.99, evidence });
+        break;
+      }
+    }
+    const match = evidence.match(/\b(?:we have decided to|we decided to|we agreed to|we've agreed to|the decision is to|let's go with|we will use)\s+(.+)/i);
+    const title = clean(match?.[1], 400).replace(/[.!?]+$/, "");
+    if (title.length >= 6) decisions.push({ title, owner: segment.speakerName, confidence: 0.98, evidence });
+  }
+  return { tasks, decisions };
 }
 
 function resolveAssignee(assignee: string, participantRows: Array<typeof participants.$inferSelect>) {
