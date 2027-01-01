@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS whiteboard_states (meeting_id TEXT PRIMARY KEY NOT NU
 CREATE TABLE IF NOT EXISTS recordings (id TEXT PRIMARY KEY NOT NULL, meeting_id TEXT, owner_email TEXT NOT NULL, object_key TEXT NOT NULL, file_name TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, status TEXT DEFAULT 'queued' NOT NULL, platform TEXT DEFAULT 'other' NOT NULL, error_message TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
 CREATE INDEX IF NOT EXISTS recordings_owner_created_idx ON recordings (owner_email, created_at);
 CREATE TABLE IF NOT EXISTS auth_credentials (email TEXT PRIMARY KEY NOT NULL, password_hash TEXT NOT NULL, recovery_code_hash TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
+CREATE TABLE IF NOT EXISTS company_brain_documents (id TEXT PRIMARY KEY NOT NULL, owner_email TEXT NOT NULL, file_name TEXT NOT NULL, content_type TEXT NOT NULL, object_key TEXT NOT NULL, extracted_text TEXT DEFAULT '' NOT NULL, status TEXT DEFAULT 'indexed' NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
+CREATE INDEX IF NOT EXISTS company_brain_owner_created_idx ON company_brain_documents (owner_email, created_at);
 CREATE TABLE IF NOT EXISTS password_resets (id TEXT PRIMARY KEY NOT NULL, email TEXT NOT NULL, token_hash TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS password_resets_token_hash_idx ON password_resets (token_hash);
 CREATE INDEX IF NOT EXISTS password_resets_email_created_idx ON password_resets (email, created_at);
