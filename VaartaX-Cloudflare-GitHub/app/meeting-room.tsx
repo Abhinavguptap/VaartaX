@@ -805,14 +805,14 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         autoProcessedCount.current = Math.max(autoProcessedCount.current, targetCount);
         if (body.code === "AI_NOT_CONFIGURED") {
           setAiAutomation("needs-key");
-          setNotice("AI automation is ready and will start when the local Ollama gateway is connected.");
+          setNotice("AI task and decision extraction is not configured. Check the Cloudflare Workers AI binding.");
           return;
         }
         if (body.code === "AI_RATE_LIMITED") {
           // Back off briefly when the self-hosted gateway is at capacity.
           aiCooldownUntil.current = Date.now() + 45_000;
           setAiAutomation("idle");
-          setNotice("The local AI gateway is busy; task and decision detection will retry automatically in about a minute.");
+          setNotice("Cloudflare Workers AI is busy; task and decision detection will retry automatically in about a minute.");
           return;
         }
         throw new Error(body.error ?? "AI automation failed");
@@ -844,11 +844,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const scheduleAiAutomation = (nextRoom: RoomData) => {
     const segmentCount = nextRoom.transcript.length;
-    if (!nextRoom.canUseAi || segmentCount === 0 || segmentCount <= autoScheduledCount.current) return;
+    if (!nextRoom.canHost || !nextRoom.canUseAi || segmentCount === 0 || segmentCount <= autoScheduledCount.current) return;
     autoScheduledCount.current = segmentCount;
     if (autoTimer.current) window.clearTimeout(autoTimer.current);
     // Batch nearby lines so normal speech does not create simultaneous,
-    // CPU-heavy Ollama requests through the tunnel.
+    // Avoid overlapping Cloudflare Workers AI extraction requests.
     autoTimer.current = window.setTimeout(() => void runAiAutomation(), 2_500);
   };
 
@@ -1603,7 +1603,7 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         <aside className="live-panel">
           <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
           {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} search={transcriptSearch} setSearch={setTranscriptSearch} /> : null}
-          {tab === "tasks" ? <TaskPanel tasks={room.tasks} onCreate={async (payload) => { const result = await post<{ task: RoomTask }>({ action: "task", participantId: participantId.current, ...payload }); setRoom((current) => current ? { ...current, tasks: [...current.tasks, result.task] } : current); setNotice("Task created successfully"); }} /> : null}
+          {tab === "tasks" ? <TaskPanel tasks={room.tasks} canCreate={room.canManageOutcomes} onCreate={async (payload) => { const result = await post<{ task: RoomTask }>({ action: "task", participantId: participantId.current, ...payload }); setRoom((current) => current ? { ...current, tasks: [...current.tasks, result.task] } : current); setNotice("Task created successfully"); }} /> : null}
           {tab === "decisions" ? <DecisionPanel decisions={room.decisions} canCreate={room.canManageOutcomes} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); setNotice("Decision recorded"); }} /> : null}
           {tab === "chat" ? <LiveChatPanel messages={room.liveChat} currentParticipantId={currentParticipantId} value={chatMessage} setValue={setChatMessage} onSend={sendChat} onSendContent={sendChatContent} /> : null}
           {tab === "ai" ? <AiPanel enabled={room.canUseAi} endpoint={`${endpoint}/ai`} /> : null}
@@ -1741,10 +1741,10 @@ function TranscriptPanel({ transcript, interim, listening, automation, search, s
 ) : null}</div></section>;
 }
 
-function TaskPanel({ tasks, onCreate }: { tasks: RoomTask[]; onCreate: (payload: Record<string, string>) => Promise<void> }) {
+function TaskPanel({ tasks, canCreate, onCreate }: { tasks: RoomTask[]; canCreate: boolean; onCreate: (payload: Record<string, string>) => Promise<void> }) {
   const [title, setTitle] = useState(""); const [assignee, setAssignee] = useState(""); const [assigneeEmail, setAssigneeEmail] = useState(""); const [deadline, setDeadline] = useState(""); const [saving, setSaving] = useState(false); const [error, setError] = useState("");
   const submit = async (event: FormEvent) => { event.preventDefault(); setSaving(true); setError(""); try { await onCreate({ title, assignee, assigneeEmail, deadline }); setTitle(""); setAssignee(""); setAssigneeEmail(""); setDeadline(""); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create task"); } finally { setSaving(false); } };
-  return <section className="panel-content"><header><div><h2>Live tasks</h2><p>AI creates and emails clear commitments automatically</p></div></header><form className="live-form" onSubmit={submit}><label>Action item<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs to happen?" required /></label><div className="split-fields"><label>Assignee<input value={assignee} onChange={(event) => setAssignee(event.target.value)} placeholder="Real name" required /></label><label>Deadline<input value={deadline} onChange={(event) => setDeadline(event.target.value)} placeholder="Friday, 5 PM" /></label></div><label>Assignee email <small>optional</small><input type="email" value={assigneeEmail} onChange={(event) => setAssigneeEmail(event.target.value)} placeholder="name@company.com" /></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create task{assigneeEmail ? " & send email" : ""}</button></form><div className="live-list">{tasks.length ? tasks.map((task) => <article key={task.id}><span className="live-check"><CheckSquare2 size={16} /></span><div><strong>{task.title}{task.createdByName === "VaartaX AI" ? <em className="ai-created"><Sparkles size={10} /> AI created</em> : null}</strong><p>{task.assignee}{task.deadline ? ` · ${task.deadline}` : ""}</p><small className={`email-state ${task.emailStatus}`}>{task.emailStatus === "sent" ? "Email sent automatically" : task.assigneeEmail ? "Email waiting for provider setup" : "Saved; no verified assignee email"}</small></div></article>) : <EmptyLive icon={CheckSquare2} title="No live tasks" text="AI will add explicit commitments automatically, or you can create one manually." />}</div></section>;
+  return <section className="panel-content"><header><div><h2>Live tasks</h2><p>Review AI suggestions and manage accountable action items</p></div></header>{canCreate ? <form className="live-form" onSubmit={submit}><label>Action item<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs to happen?" required /></label><div className="split-fields"><label>Assignee<input value={assignee} onChange={(event) => setAssignee(event.target.value)} placeholder="Real name" required /></label><label>Deadline<input value={deadline} onChange={(event) => setDeadline(event.target.value)} placeholder="Friday, 5 PM" /></label></div><label>Assignee email <small>optional</small><input type="email" value={assigneeEmail} onChange={(event) => setAssigneeEmail(event.target.value)} placeholder="name@company.com" /></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create task{assigneeEmail ? " & send email" : ""}</button></form> : <div className="outcome-manager-readonly"><Award size={16} /><span><strong>Task creation is restricted</strong><small>The host can appoint you as Outcome Manager.</small></span></div>}<div className="live-list">{tasks.length ? tasks.map((task) => <article key={task.id}><span className="live-check"><CheckSquare2 size={16} /></span><div><strong>{task.title}{task.createdByName === "VaartaX AI" ? <em className="ai-created"><Sparkles size={10} /> AI created</em> : null}</strong><p>{task.assignee}{task.deadline ? ` · ${task.deadline}` : ""}</p><small className={`email-state ${task.emailStatus}`}>{task.emailStatus === "sent" ? "Email sent automatically" : task.assigneeEmail ? "Email waiting for provider setup" : "Saved; no verified assignee email"}</small></div></article>) : <EmptyLive icon={CheckSquare2} title="No live tasks" text="AI will add explicit commitments automatically, or you can create one manually." />}</div></section>;
 }
 
 function DecisionPanel({ decisions, canCreate, onCreate }: { decisions: RoomDecision[]; canCreate: boolean; onCreate: (payload: Record<string, string>) => Promise<void> }) {
