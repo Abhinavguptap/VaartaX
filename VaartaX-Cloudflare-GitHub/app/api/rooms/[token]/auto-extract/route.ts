@@ -30,14 +30,20 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     ]);
     const newSegmentCount = Math.max(1, segmentCount - meeting.aiProcessedSegmentCount);
     const transcript = recentTranscript.reverse().slice(-Math.min(64, newSegmentCount + 8));
-    const extracted = await extractMeetingUpdates({
-      title: meeting.title,
-      transcript,
-      participants: participantRows.map((participant) => ({ displayName: participant.displayName, email: participant.email })),
-      existingTasks: taskRows,
-      existingDecisions: decisionRows,
-    });
+    // Deterministic extraction must not depend on the LLM being available.
     const explicit = extractExplicitOutcomes(transcript, participantRows);
+    let extracted: Awaited<ReturnType<typeof extractMeetingUpdates>> = { tasks: [], decisions: [] };
+    try {
+      extracted = await extractMeetingUpdates({
+        title: meeting.title,
+        transcript,
+        participants: participantRows.map((participant) => ({ displayName: participant.displayName, email: participant.email })),
+        existingTasks: taskRows,
+        existingDecisions: decisionRows,
+      });
+    } catch (error) {
+      console.error("AI semantic extraction failed; using explicit command extraction:", error);
+    }
     extracted.tasks = [...explicit.tasks, ...extracted.tasks];
     extracted.decisions = [...explicit.decisions, ...extracted.decisions];
 
@@ -49,7 +55,9 @@ export async function POST(_request: Request, context: { params: Promise<{ token
 
     for (const candidate of extracted.tasks) {
       const title = clean(candidate.title, 300);
-      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript);
+      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript)
+        ?? transcript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
+        ?? transcript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
       const matchedAssignee = resolveAssignee(candidate.assignee, participantRows) ?? (evidenceSegment ? resolveAssignee(evidenceSegment.speakerName, participantRows) : null);
       const assignee = matchedAssignee?.displayName ?? "Unassigned";
       if (!title || !evidenceSegment || candidate.confidence < MIN_SUGGESTION_CONFIDENCE || isNearDuplicate(title, taskTitles)) continue;
@@ -92,7 +100,9 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     for (const candidate of extracted.decisions) {
       const title = clean(candidate.title, 400);
       const owner = clean(candidate.owner, 80) || "Meeting participants";
-      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript);
+      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript)
+        ?? transcript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
+        ?? transcript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
       if (!title || !evidenceSegment || candidate.confidence < 0.48 || isNearDuplicate(title, decisionTitles)) continue;
       decisionTitles.push(title);
       const [decision] = await db.insert(decisions).values({
