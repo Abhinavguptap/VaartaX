@@ -1,9 +1,9 @@
 import { and, asc, count, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { decisions, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
+import { decisions, meetings, meetingTranscriptEmbeddings, participants, tasks, transcriptSegments } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { sendTaskEmail } from "@/lib/email";
-import { extractMeetingUpdates } from "@/lib/openai";
+import { cosineSimilarity, embedMeetingText, extractMeetingUpdates } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
 const MIN_AUTOMATION_CONFIDENCE = 0.68;
@@ -30,13 +30,68 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     ]);
     const newSegmentCount = Math.max(1, segmentCount - meeting.aiProcessedSegmentCount);
     const transcript = recentTranscript.reverse().slice(-Math.min(64, newSegmentCount + 8));
+
+    // Embed only transcript segments not yet indexed. D1 stores the vectors so
+    // later extraction batches can retrieve related context across the meeting.
+    let semanticTranscript = transcript;
+    try {
+      const indexedRows = await db.select({ segmentId: meetingTranscriptEmbeddings.segmentId })
+        .from(meetingTranscriptEmbeddings)
+        .where(eq(meetingTranscriptEmbeddings.meetingId, meeting.id));
+      const indexedIds = new Set(indexedRows.map((row) => row.segmentId));
+      const unindexed = transcript.filter((segment) => !indexedIds.has(segment.id));
+      if (unindexed.length) {
+        const vectors = await embedMeetingText(unindexed.map((segment) => segment.content));
+        for (let index = 0; index < unindexed.length; index += 1) {
+          const segment = unindexed[index];
+          await db.insert(meetingTranscriptEmbeddings).values({
+            segmentId: segment.id,
+            meetingId: meeting.id,
+            ownerEmail: meeting.ownerEmail,
+            speakerName: segment.speakerName,
+            content: segment.content,
+            embeddingJson: JSON.stringify(vectors[index]),
+          }).onConflictDoNothing();
+        }
+      }
+      const stored = await db.select().from(meetingTranscriptEmbeddings)
+        .where(eq(meetingTranscriptEmbeddings.meetingId, meeting.id))
+        .orderBy(desc(meetingTranscriptEmbeddings.createdAt)).limit(240);
+      const latestVector = (await embedMeetingText([transcript.slice(-1)[0]?.content ?? ""]))[0];
+      if (latestVector && stored.length) {
+        const ranked = stored.map((row) => {
+          let vector: number[] = [];
+          try { vector = JSON.parse(row.embeddingJson) as number[]; } catch { vector = []; }
+          return { row, score: cosineSimilarity(latestVector, vector) };
+        }).filter((item) => item.score >= 0.48)
+          .sort((a, b) => b.score - a.score).slice(0, 24);
+        const byId = new Map(transcript.map((segment) => [segment.id, segment]));
+        for (const item of ranked) {
+          if (!byId.has(item.row.segmentId)) {
+            byId.set(item.row.segmentId, {
+              id: item.row.segmentId,
+              meetingId: item.row.meetingId,
+              participantId: "",
+              speakerName: item.row.speakerName,
+              content: item.row.content,
+              isFinal: true,
+              createdAt: item.row.createdAt,
+            });
+          }
+        }
+        semanticTranscript = [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-64);
+      }
+    } catch (error) {
+      console.error("Semantic meeting retrieval unavailable; using recent transcript context:", error);
+    }
+
     // Deterministic extraction must not depend on the LLM being available.
     const explicit = extractExplicitOutcomes(transcript, participantRows);
     let extracted: Awaited<ReturnType<typeof extractMeetingUpdates>> = { tasks: [], decisions: [] };
     try {
       extracted = await extractMeetingUpdates({
         title: meeting.title,
-        transcript,
+        transcript: semanticTranscript,
         participants: participantRows.map((participant) => ({ displayName: participant.displayName, email: participant.email })),
         existingTasks: taskRows,
         existingDecisions: decisionRows,
