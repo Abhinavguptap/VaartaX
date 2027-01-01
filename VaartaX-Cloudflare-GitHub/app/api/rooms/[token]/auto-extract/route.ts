@@ -6,8 +6,9 @@ import { sendTaskEmail } from "@/lib/email";
 import { cosineSimilarity, embedMeetingText, extractMeetingUpdates } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
-const MIN_AUTOMATION_CONFIDENCE = 0.68;
-const MIN_SUGGESTION_CONFIDENCE = 0.38;
+const MIN_AUTOMATION_CONFIDENCE = 0.78;
+const MIN_SUGGESTION_CONFIDENCE = 0.62;
+const MIN_DECISION_CONFIDENCE = 0.72;
 
 export async function POST(_request: Request, context: { params: Promise<{ token: string }> }) {
   try {
@@ -112,6 +113,8 @@ export async function POST(_request: Request, context: { params: Promise<{ token
 
     for (const candidate of extracted.tasks) {
       const title = clean(candidate.title, 300);
+      const evidenceText = clean(candidate.evidence, 1000);
+      if (isDecisionStatement(evidenceText) || extracted.decisions.some((decision) => substantiallySameOutcome(title, decision.title))) continue;
       const evidenceSegment = matchingEvidenceSegment(candidate.evidence, semanticTranscript)
         ?? semanticTranscript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
         ?? semanticTranscript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
@@ -157,6 +160,7 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     for (const candidate of extracted.decisions) {
       const title = clean(candidate.title, 400);
       const owner = clean(candidate.owner, 80) || "Meeting participants";
+      if (candidate.confidence < MIN_DECISION_CONFIDENCE || !isDecisionStatement(candidate.evidence)) continue;
       const evidenceSegment = matchingEvidenceSegment(candidate.evidence, semanticTranscript)
         ?? semanticTranscript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
         ?? semanticTranscript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
@@ -201,6 +205,7 @@ function extractExplicitOutcomes(
       /\b(?:remind me to|my action item is to|i am responsible for)\s+(.+)/i,
     ];
     for (const pattern of taskPatterns) {
+      if (isDecisionStatement(evidence)) break;
       const match = evidence.match(pattern);
       const title = clean(match?.[1], 300).replace(/[.!?]+$/, "");
       if (title.length >= 8) {
@@ -208,7 +213,7 @@ function extractExplicitOutcomes(
         break;
       }
     }
-    const match = evidence.match(/\b(?:we have decided to|we decided to|we agreed to|we've agreed to|the decision is to|let's go with|we will use)\s+(.+)/i);
+    const match = evidence.match(/\b(?:we have decided to|we decided to|we agreed to|we've agreed to|we have agreed that|we agreed that|the decision is to|the decision is|let's go with|we'll go with|we will use|we'll use|we selected|we choose|we chose|approved|confirmed that)\s+(.+)/i);
     const title = clean(match?.[1], 400).replace(/[.!?]+$/, "");
     if (title.length >= 6) decisions.push({ title, owner: segment.speakerName, confidence: 0.98, evidence });
   }
@@ -238,7 +243,7 @@ function matchingEvidenceSegment(evidence: string, transcript: EvidenceSegment[]
       const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
       const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
       const score = normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment) ? 1 : evidenceWords.size ? overlap / evidenceWords.size : 0;
-      if (score >= 0.35 && score > bestScore) {
+      if (score >= 0.65 && score > bestScore) {
         bestSegment = transcript[index];
         bestScore = score;
       }
@@ -267,6 +272,17 @@ function isNearDuplicate(candidate: string, existing: string[]) {
     const containment = overlap / Math.min(candidateWords.size, existingWords.size);
     return jaccard >= 0.62 || containment >= 0.78;
   });
+}
+
+function isDecisionStatement(value: string) {
+  return /\\b(?:we(?:'ve| have)?\\s+(?:decided|agreed|approved|selected|confirmed)|the decision is|let's go with|we(?:'ll| will) use|we chose|we choose|approved that|confirmed that)\\b/i.test(value);
+}
+
+function substantiallySameOutcome(left: string, right: string) {
+  const a = meaningfulWords(left), b = meaningfulWords(right);
+  if (!a.size || !b.size) return false;
+  const overlap = [...a].filter((word) => b.has(word)).length;
+  return overlap / Math.min(a.size, b.size) >= 0.8;
 }
 
 function meaningfulWords(value: string) {
