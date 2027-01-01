@@ -1,3 +1,26 @@
+export async function GET(_request: Request, context: { params: Promise<{ token: string }> }) {
+  try {
+    const actor = await requireActor();
+    const { token } = await context.params;
+    const db = getDb();
+    const [meeting] = await db.select({ id: meetings.id, ownerEmail: meetings.ownerEmail }).from(meetings).where(eq(meetings.inviteToken, token)).limit(1);
+    if (!meeting) return Response.json({ error: "Meeting not found" }, { status: 404 });
+    if (meeting.ownerEmail !== actor.email) {
+      const [invited] = await db.select({ id: meetingInvites.id }).from(meetingInvites).where(and(eq(meetingInvites.meetingId, meeting.id), eq(meetingInvites.email, actor.email))).limit(1);
+      const [joined] = await db.select({ id: participants.id }).from(participants).where(and(eq(participants.meetingId, meeting.id), eq(participants.email, actor.email))).limit(1);
+      if (!invited && !joined) return Response.json({ error: "You do not have access to this private copilot history" }, { status: 403 });
+    }
+    const history = await db.select({ id: meetingChat.id, role: meetingChat.role, content: meetingChat.content, createdAt: meetingChat.createdAt })
+      .from(meetingChat)
+      .where(and(eq(meetingChat.meetingId, meeting.id), eq(meetingChat.ownerEmail, actor.email)))
+      .orderBy(asc(meetingChat.createdAt))
+      .limit(100);
+    return Response.json({ messages: history });
+  } catch (error) {
+    return routeError(error);
+  }
+}
+
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { companyBrainDocuments, decisions, meetingChat, meetingInvites, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
