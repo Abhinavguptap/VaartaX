@@ -264,3 +264,19 @@ export const companyBrainDocuments = sqliteTable(
     index("company_brain_owner_created_idx").on(table.ownerEmail, table.createdAt),
   ],
 );
+
+export const companyBrainChunks = sqliteTable(
+  "company_brain_chunks",
+  {
+    id: text("id").primaryKey(),
+    documentId: text("document_id").notNull(),
+    ownerEmail: text("owner_email").notNull(),
+    chunkIndex: integer("chunk_index").notNull(),
+    content: text("content").notNull(),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("company_brain_chunks_owner_idx").on(table.ownerEmail, table.documentId),
+    uniqueIndex("company_brain_chunks_document_index_idx").on(table.documentId, table.chunkIndex),
+  ],
+);
