@@ -1753,9 +1753,58 @@ function DecisionPanel({ decisions, canCreate, onCreate }: { decisions: RoomDeci
 }
 
 function AiPanel({ enabled, endpoint }: { enabled: boolean; endpoint: string }) {
-  const [question, setQuestion] = useState(""); const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]); const [loading, setLoading] = useState(false); const [error, setError] = useState("");
-  const ask = async (event: FormEvent) => { event.preventDefault(); if (!question.trim() || !enabled) return; const value = question; setQuestion(""); setMessages((current) => [...current, { role: "user", text: value }]); setLoading(true); setError(""); try { const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: value }) }); const body = await safeJson<{ answer?: string; error?: string }>(response); if (!response.ok) throw new Error(body.error ?? "Chatbot unavailable"); setMessages((current) => [...current, { role: "assistant", text: body.answer ?? "" }]); } catch (cause) { setError(cause instanceof Error ? cause.message : "Chatbot unavailable"); } finally { setLoading(false); } };
-  return <section className="panel-content ai-panel"><header><div><h2>Meeting chatbot</h2><p>Answers grounded in this live record</p></div><span className="ai-badge"><Sparkles size={13} /> AI</span></header>{!enabled ? <EmptyLive icon={ShieldCheck} title="Owner access only" text="Sign in as the meeting owner to use AI. Guests can still contribute transcripts, tasks, and decisions." /> : <><div className="chat-feed">{messages.length ? messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><span>{message.role === "assistant" ? <Bot size={15} /> : <UserRound size={15} />}</span><p>{message.text}</p></article>) : <div className="ai-welcome"><span><Bot size={25} /></span><h3>Ask about this meeting</h3><p>Try “What decisions have we made?” or “Who owns the open tasks?”</p></div>}{loading ? <article className="assistant"><span><Bot size={15} /></span><p><LoaderCircle className="spin" size={15} /> Reading the meeting record…</p></article> : null}</div>{error ? <p className="form-error ai-error">{error}</p> : null}<form className="live-composer" onSubmit={ask}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask the meeting chatbot…" /><button disabled={loading} aria-label="Ask AI"><Send size={17} /></button></form></>}</section>;
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]);
+  const [loading, setLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled) { setHistoryLoading(false); return; }
+    void (async () => {
+      try {
+        const response = await fetch(endpoint, { cache: "no-store" });
+        const body = await safeJson<{ messages?: Array<{ role: string; content: string }> ; error?: string }>(response);
+        if (!response.ok) throw new Error(body.error ?? "Could not load private copilot history");
+        if (active) setMessages((body.messages ?? []).filter((item) => item.role === "user" || item.role === "assistant").map((item) => ({ role: item.role as "user" | "assistant", text: item.content })));
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : "Could not load copilot history");
+      } finally { if (active) setHistoryLoading(false); }
+    })();
+    return () => { active = false; };
+  }, [enabled, endpoint]);
+
+  const ask = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!question.trim() || !enabled || loading) return;
+    const value = question.trim();
+    setQuestion("");
+    setMessages((current) => [...current, { role: "user", text: value }]);
+    setLoading(true); setError("");
+    try {
+      const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: value }) });
+      const body = await safeJson<{ answer?: string; error?: string }>(response);
+      if (!response.ok) throw new Error(body.error ?? "Copilot unavailable");
+      setMessages((current) => [...current, { role: "assistant", text: body.answer ?? "I could not generate an answer." }]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Copilot unavailable");
+    } finally { setLoading(false); }
+  };
+
+  return <section className="panel-content ai-panel">
+    <header><div><h2>Private meeting copilot</h2><p>Personal answers grounded in meeting activity and your company knowledge</p></div><span className="ai-badge"><Sparkles size={13} /> AI</span></header>
+    {!enabled ? <EmptyLive icon={ShieldCheck} title="Sign in to use your private copilot" text="Your copilot conversation is private to your signed-in account. Other participants cannot see your questions or answers." /> : <>
+      <div className="chat-feed">
+        {historyLoading ? <article className="assistant"><span><Bot size={15} /></span><p><LoaderCircle className="spin" size={15} /> Loading your private history…</p></article> : null}
+        {messages.length ? messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><span>{message.role === "assistant" ? <Bot size={15} /> : <UserRound size={15} />}</span><p>{message.text}</p></article>) : !historyLoading ? <div className="ai-welcome"><span><Bot size={25} /></span><h3>Your meeting copilot</h3><p>Ask what was decided, what you own, or what your company documents say about a topic.</p></div> : null}
+        {loading ? <article className="assistant"><span><Bot size={15} /></span><p><LoaderCircle className="spin" size={15} /> Checking the meeting record and Company Brain…</p></article> : null}
+      </div>
+      {error ? <p className="form-error ai-error">{error}</p> : null}
+      <form className="live-composer" onSubmit={ask}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask your private copilot…" maxLength={800} /><button disabled={loading || !question.trim()} aria-label="Ask copilot"><Send size={17} /></button></form>
+      <p className="ai-privacy-note">Private to your account · AI responses never enter the meeting transcript.</p>
+    </>}
+  </section>;
 }
 
 function LiveChatPanel({ messages, currentParticipantId, value, setValue, onSend, onSendContent }: { messages: LiveMessage[]; currentParticipantId: string; value: string; setValue: (value: string) => void; onSend: (event: FormEvent) => void; onSendContent: (content: string) => Promise<void> }) {
