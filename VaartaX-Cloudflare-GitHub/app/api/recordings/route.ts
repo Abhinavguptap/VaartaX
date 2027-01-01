@@ -87,7 +87,7 @@ export async function POST(request: Request) {
       return Response.json({ recording: { ...recording, status: "processed" }, meetingId, counts: { transcript: processed.transcript.length, tasks: processed.tasks.length, decisions: processed.decisions.length } }, { status: 201 });
     } catch (processingError) {
       const needsKey = processingError instanceof AiNotConfiguredError;
-      const message = needsKey ? "Configure the local Ollama and Whisper gateway to enable automatic processing" : processingError instanceof Error ? processingError.message.slice(0, 300) : "Recording processing failed";
+      const message = needsKey ? "Cloudflare Workers AI is not configured. Enable the AI binding for the VaartaX Worker to process recordings." : processingError instanceof Error ? processingError.message.slice(0, 300) : "Recording processing failed";
       await Promise.all([
         db.update(recordings).set({ status: needsKey ? "needs_configuration" : "failed", errorMessage: message }).where(eq(recordings.id, recordingId)),
         db.update(meetings).set({ transcriptStatus: needsKey ? "needs_configuration" : "failed", updatedAt: new Date().toISOString() }).where(eq(meetings.id, meetingId!)),
