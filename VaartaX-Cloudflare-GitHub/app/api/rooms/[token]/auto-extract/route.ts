@@ -275,9 +275,8 @@ function isNearDuplicate(candidate: string, existing: string[]) {
 }
 
 function isDecisionStatement(value: string) {
-  return /\\b(?:we(?:'ve| have)?\\s+(?:decided|agreed|approved|selected|confirmed)|the decision is|let's go with|we(?:'ll| will) use|we chose|we choose|approved that|confirmed that)\\b/i.test(value);
+  return /\b(?:we(?:'ve| have)?\s+(?:decided|agreed|approved|selected|confirmed)|the decision is|let's go with|we(?:'ll| will) use|we chose|we choose|approved that|confirmed that)\b/i.test(value);
 }
-
 function substantiallySameOutcome(left: string, right: string) {
   const a = meaningfulWords(left), b = meaningfulWords(right);
   if (!a.size || !b.size) return false;
