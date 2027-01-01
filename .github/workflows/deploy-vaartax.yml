@@ -33,11 +33,25 @@ jobs:
         run: npm ci
       - name: Build and test
         run: npm test
-      - name: Apply additive D1 migrations
-        run: npx wrangler d1 migrations apply DB --remote
+      - name: Resolve Cloudflare account from token
+        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          env -u CLOUDFLARE_ACCOUNT_ID npx wrangler whoami --json > "$RUNNER_TEMP/wrangler-whoami.json"
+          ACCOUNT_ID="$(node --input-type=module -e '
+            import fs from "node:fs";
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const accounts = data.accounts ?? data.result?.accounts ?? [];
+            const ids = [...new Set(accounts.map((account) => account.id).filter((id) => /^[a-f0-9]{32}$/i.test(id ?? "")))];
+            if (ids.length !== 1) {
+              console.error(`Expected exactly one Cloudflare account accessible to this token; found ${ids.length}. Update the account-scoped token or account ID.`);
+              process.exit(1);
+            }
+            process.stdout.write(ids[0]);
+          ' "$RUNNER_TEMP/wrangler-whoami.json")"
+          echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID" >> "$GITHUB_ENV"
+          echo "Resolved Cloudflare account ID from the API token."
 
       - name: Resolve Cloudflare account from token
         shell: bash
@@ -58,6 +72,12 @@ jobs:
           ' "$RUNNER_TEMP/wrangler-whoami.json")"
           echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID" >> "$GITHUB_ENV"
           echo "Resolved Cloudflare account ID from the API token."
+
+      - name: Apply additive D1 migrations
+        run: npx wrangler d1 migrations apply DB --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Deploy VaartaX Worker
         run: npx wrangler deploy
