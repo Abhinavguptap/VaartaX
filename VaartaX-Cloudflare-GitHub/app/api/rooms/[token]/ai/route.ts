@@ -1,3 +1,10 @@
+import { and, asc, eq } from "drizzle-orm";
+import { getDb } from "@/db";
+import { companyBrainChunks, companyBrainDocuments, decisions, meetingChat, meetingInvites, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
+import { requireActor } from "@/lib/actor";
+import { askMeetingAI } from "@/lib/openai";
+import { routeError } from "@/lib/route-response";
+
 export async function GET(_request: Request, context: { params: Promise<{ token: string }> }) {
   try {
     const actor = await requireActor();
@@ -55,37 +62,27 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     // never searched across unrelated organisations.
     const knowledgeRows = await db.select({
       fileName: companyBrainDocuments.fileName,
-      extractedText: companyBrainDocuments.extractedText,
-    }).from(companyBrainDocuments)
-      .where(eq(companyBrainDocuments.ownerEmail, meeting.ownerEmail))
-      .orderBy(asc(companyBrainDocuments.createdAt))
-      .limit(40);
+      extractedText: companyBrainChunks.content,
+    }).from(companyBrainChunks)
+      .innerJoin(companyBrainDocuments, eq(companyBrainChunks.documentId, companyBrainDocuments.id))
+      .where(and(eq(companyBrainChunks.ownerEmail, meeting.ownerEmail), eq(companyBrainDocuments.ownerEmail, meeting.ownerEmail)))
+      .limit(1200);
     const queryTerms = [...new Set(question.toLocaleLowerCase().match(/[\\p{L}\\p{N}]{3,}/gu) ?? [])].slice(0, 32);
     const rankedKnowledge = knowledgeRows
-      .map((document) => {
-        const source = document.extractedText.slice(0, 500_000);
-        const lower = source.toLocaleLowerCase();
+      .map((chunk) => {
+        const lower = chunk.extractedText.toLocaleLowerCase();
         const matches = queryTerms.map((term) => {
           let count = 0;
           let offset = 0;
-          while ((offset = lower.indexOf(term, offset)) !== -1 && count < 8) { count += 1; offset += term.length; }
+          while ((offset = lower.indexOf(term, offset)) !== -1 && count < 5) { count += 1; offset += term.length; }
           return { term, count };
         }).filter((item) => item.count > 0);
-        const score = matches.reduce((total, item) => total + Math.min(item.count, 4) * Math.min(item.term.length, 12), 0);
-        const excerpts: string[] = [];
-        for (const match of matches.slice(0, 5)) {
-          const at = lower.indexOf(match.term);
-          if (at < 0) continue;
-          const from = Math.max(0, at - 450);
-          const to = Math.min(source.length, at + match.term.length + 950);
-          const excerpt = source.slice(from, to).trim();
-          if (excerpt && !excerpts.some((existing) => existing.includes(excerpt.slice(0, 100)))) excerpts.push(excerpt);
-        }
-        return { fileName: document.fileName, excerpt: excerpts.join("\\n[… ]\\n").slice(0, 6500), score };
+        const score = matches.reduce((total, item) => total + Math.min(item.count, 3) * Math.min(item.term.length, 12), 0);
+        return { fileName: chunk.fileName, excerpt: chunk.extractedText.slice(0, 6500), score };
       })
-      .filter((document) => document.score > 0)
+      .filter((chunk) => chunk.score > 0)
       .sort((a, b) => b.score - a.score)
-      .slice(0, 5)
+      .slice(0, 8)
       .map(({ fileName, excerpt }) => ({ fileName, excerpt }));
     const answer = await askMeetingAI({
       question,
