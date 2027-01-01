@@ -8,6 +8,7 @@ interface Env {
   DB?: D1Database;
   BUCKET: R2Bucket;
   AI: Ai;
+  // Temporary: used only by the existing Gemini Live voice-translation feature.
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   RESEND_API_KEY?: string;
