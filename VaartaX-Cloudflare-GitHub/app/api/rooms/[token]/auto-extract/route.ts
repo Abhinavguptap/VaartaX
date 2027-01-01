@@ -88,6 +88,7 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     // Deterministic extraction must not depend on the LLM being available.
     const explicit = extractExplicitOutcomes(transcript, participantRows);
     let extracted: Awaited<ReturnType<typeof extractMeetingUpdates>> = { tasks: [], decisions: [] };
+    let semanticExtractionSucceeded = false;
     try {
       extracted = await extractMeetingUpdates({
         title: meeting.title,
@@ -96,6 +97,7 @@ export async function POST(_request: Request, context: { params: Promise<{ token
         existingTasks: taskRows,
         existingDecisions: decisionRows,
       });
+      semanticExtractionSucceeded = true;
     } catch (error) {
       console.error("AI semantic extraction failed; using explicit command extraction:", error);
     }
@@ -110,9 +112,9 @@ export async function POST(_request: Request, context: { params: Promise<{ token
 
     for (const candidate of extracted.tasks) {
       const title = clean(candidate.title, 300);
-      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript)
-        ?? transcript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
-        ?? transcript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
+      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, semanticTranscript)
+        ?? semanticTranscript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
+        ?? semanticTranscript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
       const matchedAssignee = resolveAssignee(candidate.assignee, participantRows) ?? (evidenceSegment ? resolveAssignee(evidenceSegment.speakerName, participantRows) : null);
       const assignee = matchedAssignee?.displayName ?? "Unassigned";
       if (!title || !evidenceSegment || candidate.confidence < MIN_SUGGESTION_CONFIDENCE || isNearDuplicate(title, taskTitles)) continue;
@@ -155,9 +157,9 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     for (const candidate of extracted.decisions) {
       const title = clean(candidate.title, 400);
       const owner = clean(candidate.owner, 80) || "Meeting participants";
-      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript)
-        ?? transcript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
-        ?? transcript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
+      const evidenceSegment = matchingEvidenceSegment(candidate.evidence, semanticTranscript)
+        ?? semanticTranscript.find((segment) => normalize(segment.content) === normalize(candidate.evidence))
+        ?? semanticTranscript.find((segment) => normalize(segment.content).includes(normalize(title)) || normalize(title).includes(normalize(segment.content)));
       if (!title || !evidenceSegment || candidate.confidence < 0.48 || isNearDuplicate(title, decisionTitles)) continue;
       decisionTitles.push(title);
       const [decision] = await db.insert(decisions).values({
@@ -172,7 +174,12 @@ export async function POST(_request: Request, context: { params: Promise<{ token
       createdDecisions.push(decision);
     }
 
-    await db.update(meetings).set({ aiProcessedSegmentCount: segmentCount, updatedAt: now }).where(eq(meetings.id, meeting.id));
+    // Keep the batch pending if both semantic and deterministic extraction failed.
+    if (semanticExtractionSucceeded || explicit.tasks.length > 0 || explicit.decisions.length > 0) {
+      await db.update(meetings).set({ aiProcessedSegmentCount: segmentCount, updatedAt: now }).where(eq(meetings.id, meeting.id));
+    } else {
+      return Response.json({ error: "Meeting outcome extraction is temporarily unavailable; this transcript batch will be retried.", code: "EXTRACTION_RETRY" }, { status: 503 });
+    }
     return Response.json({ createdTasks, createdDecisions, processedCount: segmentCount });
   } catch (error) {
     return routeError(error);
