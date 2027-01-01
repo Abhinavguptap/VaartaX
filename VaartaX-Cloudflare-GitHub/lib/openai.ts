@@ -62,6 +62,29 @@ export async function detectAndTranslateText(content: string, targetLanguage = "
   });
 }
 
+const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
+
+export async function embedMeetingText(texts: string[]): Promise<number[][]> {
+  const cleaned = texts.map((value) => value.trim()).filter(Boolean);
+  if (!cleaned.length) return [];
+  const result = await cloudflareRun<{ data?: number[][] }>(EMBEDDING_MODEL, { text: cleaned });
+  if (!Array.isArray(result.data) || result.data.length !== cleaned.length) {
+    throw new Error("Cloudflare embedding model returned an unexpected vector response");
+  }
+  return result.data;
+}
+
+export function cosineSimilarity(left: number[], right: number[]): number {
+  if (!left.length || left.length !== right.length) return 0;
+  let dot = 0, leftNorm = 0, rightNorm = 0;
+  for (let i = 0; i < left.length; i += 1) {
+    dot += left[i] * right[i];
+    leftNorm += left[i] * left[i];
+    rightNorm += right[i] * right[i];
+  }
+  return leftNorm && rightNorm ? dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm)) : 0;
+}
+
 export type ExtractedMeetingUpdates = {
   tasks: Array<{ title: string; assignee: string; assigneeEmail: string | null; deadline: string | null; confidence: number; evidence: string }>;
   decisions: Array<{ title: string; owner: string; confidence: number; evidence: string }>;
