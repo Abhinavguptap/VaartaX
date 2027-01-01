@@ -1803,7 +1803,18 @@ function AiPanel({ enabled, endpoint }: { enabled: boolean; endpoint: string }) 
       </div>
       {error ? <p className="form-error ai-error">{error}</p> : null}
       <form className="live-composer" onSubmit={ask}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask your private copilot…" maxLength={800} /><button disabled={loading || !question.trim()} aria-label="Ask copilot"><Send size={17} /></button></form>
-      <p className="ai-privacy-note">Private to your account · AI responses never enter the meeting transcript.</p>
+      <section className="company-brain-connect">
+        <header><div><h3>Company Brain</h3><p>Add documents the copilot can search. No external account connection is needed.</p></div></header>
+        <form className="live-form" onSubmit={uploadDocument}>
+          <label>Upload a knowledge file<input name="companyDocument" type="file" accept=".txt,.md,.markdown,.csv,.json,text/plain,text/markdown,text/csv,application/json" required /></label>
+          <small>TXT, Markdown, CSV or JSON · maximum 8 MB. PDF and Word extraction are not enabled yet.</small>
+          <button className="btn btn-primary full" disabled={uploading}>{uploading ? <LoaderCircle className="spin" size={16}/> : <Plus size={16}/>} Add to Company Brain</button>
+        </form>
+        {documentError ? <p className="form-error">{documentError}</p> : null}
+        {documentNotice ? <p className="ai-privacy-note">{documentNotice}</p> : null}
+        <div className="live-list">{documents.length ? documents.map((document) => <article key={document.id}><span className="live-check"><CheckSquare2 size={16}/></span><div><strong>{document.fileName}</strong><small>Indexed for your copilot</small></div><button className="vx-icon" type="button" onClick={() => void deleteDocument(document.id)} aria-label="Remove document"><Trash2 size={15}/></button></article>) : <EmptyLive icon={Bot} title="No company sources yet" text="Upload a supported file here, then ask the copilot about its contents."/>}</div>
+      </section>
+      <p className="ai-privacy-note">Private to your account · Your company sources are not shared with other organisations.</p>
     </>}
   </section>;
 }
