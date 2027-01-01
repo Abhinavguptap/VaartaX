@@ -100,7 +100,8 @@ export async function DELETE(request: Request) {
     if (!document) return Response.json({ error: "Document not found" }, { status: 404 });
     const { BUCKET } = getRuntimeEnv();
     if (BUCKET) await BUCKET.delete(document.objectKey);
-    await db.delete(companyBrainChunks).where(and(eq(companyBrainChunks.documentId, id), eq(companyBrainChunks.ownerEmail, actor.email)));\n    await db.delete(companyBrainDocuments).where(and(eq(companyBrainDocuments.id, id), eq(companyBrainDocuments.ownerEmail, actor.email)));
+    await db.delete(companyBrainChunks).where(and(eq(companyBrainChunks.documentId, id), eq(companyBrainChunks.ownerEmail, actor.email)));
+    await db.delete(companyBrainDocuments).where(and(eq(companyBrainDocuments.id, id), eq(companyBrainDocuments.ownerEmail, actor.email)));
     return Response.json({ deleted: true, id });
   } catch (error) {
     return routeError(error);
