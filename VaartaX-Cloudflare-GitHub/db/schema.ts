@@ -240,3 +240,27 @@ export const authCredentials = sqliteTable("auth_credentials", {
   recoveryCodeHash: text("recovery_code_hash").notNull(),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
+
+
+/**
+ * Company Brain source documents. Content is indexed for retrieval while the
+ * original file is retained in R2. Access is tenant-scoped by ownerEmail;
+ * meeting participants only receive documents belonging to the meeting owner.
+ */
+export const companyBrainDocuments = sqliteTable(
+  "company_brain_documents",
+  {
+    id: text("id").primaryKey(),
+    ownerEmail: text("owner_email").notNull(),
+    fileName: text("file_name").notNull(),
+    contentType: text("content_type").notNull(),
+    objectKey: text("object_key").notNull(),
+    extractedText: text("extracted_text").notNull().default(""),
+    status: text("status").notNull().default("indexed"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("company_brain_owner_created_idx").on(table.ownerEmail, table.createdAt),
+  ],
+);
