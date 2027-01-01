@@ -13,12 +13,14 @@ export async function askMeetingAI(input: {
   transcript: Array<{ speakerName: string; content: string }>;
   tasks: Array<{ title: string; assignee: string; deadline: string | null; status: string }>;
   decisions: Array<{ title: string; decisionOwner: string }>;
+  companyKnowledge?: Array<{ fileName: string; excerpt: string }>;
+  participantName?: string;
 }) {
-  const context = JSON.stringify({ meeting: input.title, transcript: input.transcript.slice(-160), tasks: input.tasks, decisions: input.decisions });
+  const context = JSON.stringify({ meeting: input.title, participant: input.participantName ?? "Meeting participant", transcript: input.transcript.slice(-160), tasks: input.tasks, decisions: input.decisions, companyKnowledge: input.companyKnowledge ?? [] });
   return cloudflareText({
-    systemInstruction: "You are VaartaX, a precise meeting copilot. Answer only from the supplied meeting record. If the record does not contain the answer, say so. Keep the response concise and identify relevant speakers, decisions, and action owners.",
-    prompt: `Meeting record:\n${context}\n\nQuestion: ${input.question}`,
-    maxOutputTokens: 500,
+    systemInstruction: "You are VaartaX's private meeting copilot. Help the signed-in participant understand and contribute to the meeting. Use the supplied meeting record and company knowledge. Cite document file names when using company knowledge. Never claim to have heard or said anything yourself. Never write assistant responses into the transcript. Distinguish confirmed facts from suggestions. If evidence is missing, say so. Keep answers concise and useful.",
+    prompt: `Meeting and company context:\n${context}\n\nPrivate question from ${input.participantName ?? "the participant"}: ${input.question}`,
+    maxOutputTokens: 650,
   });
 }
 
