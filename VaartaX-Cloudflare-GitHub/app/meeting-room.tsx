@@ -802,7 +802,6 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       });
       const body = await safeJson<{ createdTasks?: RoomTask[]; createdDecisions?: RoomDecision[]; processedCount?: number; error?: string; code?: string }>(response);
       if (!response.ok) {
-        autoProcessedCount.current = Math.max(autoProcessedCount.current, targetCount);
         if (body.code === "AI_NOT_CONFIGURED") {
           setAiAutomation("needs-key");
           setNotice("AI task and decision extraction is not configured. Check the Cloudflare Workers AI binding.");
@@ -831,9 +830,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         setNotice(`AI captured ${newTasks.length} task${newTasks.length === 1 ? "" : "s"} and ${newDecisions.length} decision${newDecisions.length === 1 ? "" : "s"}${emailed ? `; ${emailed} task email${emailed === 1 ? "" : "s"} sent` : ""}.`);
       }
     } catch (cause) {
-      autoProcessedCount.current = Math.max(autoProcessedCount.current, targetCount);
+      // Keep the transcript batch pending. The polling loop will retry it;
+      // only a successful server response may advance autoProcessedCount.
+      aiCooldownUntil.current = Date.now() + 8_000;
       setAiAutomation("idle");
-      setNotice(cause instanceof Error ? cause.message : "AI automation will retry after the next transcript update.");
+      setNotice(cause instanceof Error ? `Outcome extraction failed; retrying: ${cause.message}` : "Outcome extraction failed; retrying automatically.");
     } finally {
       autoRunning.current = false;
       if (autoScheduledCount.current > autoProcessedCount.current) {
@@ -844,8 +845,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const scheduleAiAutomation = (nextRoom: RoomData) => {
     const segmentCount = nextRoom.transcript.length;
-    if (!nextRoom.canHost || !nextRoom.canUseAi || segmentCount === 0 || segmentCount <= autoScheduledCount.current) return;
-    autoScheduledCount.current = segmentCount;
+    if (!nextRoom.canHost || !nextRoom.canUseAi || segmentCount === 0) return;
+    if (segmentCount <= autoScheduledCount.current && segmentCount <= autoProcessedCount.current) return;
+    autoScheduledCount.current = Math.max(autoScheduledCount.current, segmentCount);
     if (autoTimer.current) window.clearTimeout(autoTimer.current);
     // Batch nearby lines so normal speech does not create simultaneous,
     // Avoid overlapping Cloudflare Workers AI extraction requests.
