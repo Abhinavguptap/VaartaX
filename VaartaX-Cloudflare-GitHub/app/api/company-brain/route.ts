@@ -113,7 +113,7 @@ async function ownerNamespace(email: string) {
 }
 
 function chunkDocument(value: string) {
-  const text = value.replace(/\\r/g, "").trim();
+  const text = value.replace(/\r/g, "").trim();
   const chunks: string[] = [];
   const size = 1800;
   const overlap = 220;
@@ -121,7 +121,7 @@ function chunkDocument(value: string) {
   while (start < text.length && chunks.length < 1200) {
     let end = Math.min(text.length, start + size);
     if (end < text.length) {
-      const boundary = Math.max(text.lastIndexOf("\\n", end), text.lastIndexOf(". ", end), text.lastIndexOf(" ", end - 100));
+      const boundary = Math.max(text.lastIndexOf("\n", end), text.lastIndexOf(". ", end), text.lastIndexOf(" ", end - 100));
       if (boundary > start + Math.floor(size * 0.55)) end = boundary + 1;
     }
     const chunk = text.slice(start, end).trim();
