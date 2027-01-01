@@ -37,13 +37,28 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       .where(eq(companyBrainDocuments.ownerEmail, meeting.ownerEmail))
       .orderBy(asc(companyBrainDocuments.createdAt))
       .limit(40);
-    const queryTerms = question.toLowerCase().split(/[^\\p{L}\\p{N}]+/u).filter((term) => term.length > 2);
+    const queryTerms = [...new Set(question.toLocaleLowerCase().match(/[\\p{L}\\p{N}]{3,}/gu) ?? [])].slice(0, 32);
     const rankedKnowledge = knowledgeRows
       .map((document) => {
-        const text = document.extractedText.slice(0, 16000);
-        const lower = text.toLowerCase();
-        const score = queryTerms.reduce((total, term) => total + (lower.includes(term) ? 1 : 0), 0);
-        return { fileName: document.fileName, excerpt: text.slice(0, 7000), score };
+        const source = document.extractedText.slice(0, 500_000);
+        const lower = source.toLocaleLowerCase();
+        const matches = queryTerms.map((term) => {
+          let count = 0;
+          let offset = 0;
+          while ((offset = lower.indexOf(term, offset)) !== -1 && count < 8) { count += 1; offset += term.length; }
+          return { term, count };
+        }).filter((item) => item.count > 0);
+        const score = matches.reduce((total, item) => total + Math.min(item.count, 4) * Math.min(item.term.length, 12), 0);
+        const excerpts: string[] = [];
+        for (const match of matches.slice(0, 5)) {
+          const at = lower.indexOf(match.term);
+          if (at < 0) continue;
+          const from = Math.max(0, at - 450);
+          const to = Math.min(source.length, at + match.term.length + 950);
+          const excerpt = source.slice(from, to).trim();
+          if (excerpt && !excerpts.some((existing) => existing.includes(excerpt.slice(0, 100)))) excerpts.push(excerpt);
+        }
+        return { fileName: document.fileName, excerpt: excerpts.join("\\n[… ]\\n").slice(0, 6500), score };
       })
       .filter((document) => document.score > 0)
       .sort((a, b) => b.score - a.score)
