@@ -280,3 +280,22 @@ export const companyBrainChunks = sqliteTable(
     uniqueIndex("company_brain_chunks_document_index_idx").on(table.documentId, table.chunkIndex),
   ],
 );
+
+
+/** Semantic vectors for transcript context retrieval. Original transcript remains in transcript_segments. */
+export const meetingTranscriptEmbeddings = sqliteTable(
+  "meeting_transcript_embeddings",
+  {
+    segmentId: text("segment_id").primaryKey(),
+    meetingId: text("meeting_id").notNull(),
+    ownerEmail: text("owner_email").notNull(),
+    speakerName: text("speaker_name").notNull(),
+    content: text("content").notNull(),
+    embeddingJson: text("embedding_json").notNull(),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("meeting_embeddings_meeting_idx").on(table.meetingId, table.createdAt),
+    index("meeting_embeddings_owner_idx").on(table.ownerEmail, table.meetingId),
+  ],
+);
