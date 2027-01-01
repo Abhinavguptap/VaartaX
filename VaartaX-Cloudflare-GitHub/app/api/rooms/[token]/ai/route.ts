@@ -60,7 +60,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       .innerJoin(companyBrainDocuments, eq(companyBrainChunks.documentId, companyBrainDocuments.id))
       .where(and(eq(companyBrainChunks.ownerEmail, meeting.ownerEmail), eq(companyBrainDocuments.ownerEmail, meeting.ownerEmail)))
       .limit(1200);
-    const queryTerms = [...new Set(question.toLocaleLowerCase().match(/[\\p{L}\\p{N}]{3,}/gu) ?? [])].slice(0, 32);
+    const queryTerms = [...new Set(question.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(0, 32);
     const rankedKnowledge = knowledgeRows
       .map((chunk) => {
         const lower = chunk.extractedText.toLocaleLowerCase();
