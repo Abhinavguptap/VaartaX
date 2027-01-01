@@ -1,6 +1,6 @@
 import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { companyBrainDocuments } from "@/db/schema";
+import { companyBrainChunks, companyBrainDocuments } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { routeError } from "@/lib/route-response";
@@ -79,6 +79,7 @@ export async function DELETE(request: Request) {
     if (!document || document.ownerEmail !== actor.email) return Response.json({ error: "Document not found" }, { status: 404 });
     const { BUCKET } = getRuntimeEnv();
     if (BUCKET) await BUCKET.delete(document.objectKey);
+    await db.delete(companyBrainChunks).where(eq(companyBrainChunks.documentId, id));
     await db.delete(companyBrainDocuments).where(eq(companyBrainDocuments.id, id));
     return Response.json({ deleted: true });
   } catch (error) {
