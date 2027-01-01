@@ -1759,12 +1759,24 @@ function AiPanel({ enabled, endpoint }: { enabled: boolean; endpoint: string }) 
   const [loading, setLoading] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [error, setError] = useState("");
+  const [documents, setDocuments] = useState<Array<{id:string;fileName:string;status:string}>>([]);
+  const [uploading, setUploading] = useState(false);
+  const [documentError, setDocumentError] = useState("");
+  const [documentNotice, setDocumentNotice] = useState("");
+
+  const loadDocuments = async () => {
+    const response = await fetch("/api/company-brain/documents", { cache: "no-store" });
+    const body = await safeJson<{documents?: Array<{id:string;fileName:string;status:string}>;error?:string}>(response);
+    if (!response.ok) throw new Error(body.error ?? "Could not load Company Brain documents");
+    setDocuments(body.documents ?? []);
+  };
 
   useEffect(() => {
     let active = true;
     if (!enabled) { setHistoryLoading(false); return; }
     void (async () => {
       try {
+        await loadDocuments();
         const response = await fetch(endpoint, { cache: "no-store" });
         const body = await safeJson<{ messages?: Array<{ role: string; content: string }> ; error?: string }>(response);
         if (!response.ok) throw new Error(body.error ?? "Could not load private copilot history");
@@ -1775,6 +1787,38 @@ function AiPanel({ enabled, endpoint }: { enabled: boolean; endpoint: string }) 
     })();
     return () => { active = false; };
   }, [enabled, endpoint]);
+
+  const uploadDocument = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const file = (form.elements.namedItem("companyDocument") as HTMLInputElement | null)?.files?.[0];
+    if (!file) return;
+    setUploading(true); setDocumentError(""); setDocumentNotice("");
+    try {
+      const data = new FormData(); data.append("file", file);
+      const response = await fetch("/api/company-brain/documents", { method: "POST", body: data });
+      const body = await safeJson<{document?:{fileName:string};error?:string}>(response);
+      if (!response.ok) throw new Error(body.error ?? "Could not upload document");
+      await loadDocuments();
+      form.reset();
+      setDocumentNotice("Document indexed successfully. You can now ask the copilot about it.");
+    } catch (cause) {
+      setDocumentError(cause instanceof Error ? cause.message : "Document upload failed");
+    } finally { setUploading(false); }
+  };
+
+  const deleteDocument = async (id: string) => {
+    setDocumentError(""); setDocumentNotice("");
+    try {
+      const response = await fetch("/api/company-brain/documents?id=" + encodeURIComponent(id), { method: "DELETE" });
+      const body = await safeJson<{error?:string}>(response);
+      if (!response.ok) throw new Error(body.error ?? "Could not remove document");
+      setDocuments((current) => current.filter((item) => item.id !== id));
+      setDocumentNotice("Document removed from Company Brain.");
+    } catch (cause) {
+      setDocumentError(cause instanceof Error ? cause.message : "Document removal failed");
+    }
+  };
 
   const ask = async (event: FormEvent) => {
     event.preventDefault();
