@@ -2,6 +2,7 @@ export interface VaartaXRuntimeEnv {
   DB?: D1Database;
   BUCKET?: R2Bucket;
   AI?: Ai;
+  // Kept temporarily for the existing live voice translation flow.
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   RESEND_API_KEY?: string;
