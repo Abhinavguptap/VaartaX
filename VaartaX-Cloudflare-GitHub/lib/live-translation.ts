@@ -1,4 +1,4 @@
-export const LIVE_TRANSLATION_MODEL = "gemini-3.5-live-translate-preview";
+export const LIVE_TRANSLATION_MODEL = "gemini-4-live-translate";
 
 // Gemini Live Translate's documented language set. English is intentionally
 // first because it is VaartaX's default listening language.
