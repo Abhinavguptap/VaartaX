@@ -12,8 +12,6 @@ const ALLOWED_TYPES = new Set([
   "text/markdown",
   "text/csv",
   "application/json",
-  "application/pdf",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ]);
 
 export async function GET() {
@@ -46,7 +44,7 @@ export async function POST(request: Request) {
     if (!file.size || file.size > MAX_DOCUMENT_BYTES) return Response.json({ error: "Documents must be between 1 byte and 5 MB" }, { status: 413 });
     const contentType = file.type.toLowerCase().split(";", 1)[0] || "text/plain";
     const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-    const supportedExtension = ["txt", "md", "markdown", "csv", "json", "pdf", "docx"].includes(extension);
+    const supportedExtension = ["txt", "md", "markdown", "csv", "json"].includes(extension);
     if (!ALLOWED_TYPES.has(contentType) && !supportedExtension) {
       return Response.json({ error: "Supported formats are TXT, Markdown, CSV and JSON" }, { status: 415 });
     }
