@@ -6,8 +6,8 @@ import { sendTaskEmail } from "@/lib/email";
 import { extractMeetingUpdates } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
 
-const MIN_AUTOMATION_CONFIDENCE = 0.74;
-const MIN_SUGGESTION_CONFIDENCE = 0.5;
+const MIN_AUTOMATION_CONFIDENCE = 0.68;
+const MIN_SUGGESTION_CONFIDENCE = 0.38;
 
 export async function POST(_request: Request, context: { params: Promise<{ token: string }> }) {
   try {
@@ -47,14 +47,14 @@ export async function POST(_request: Request, context: { params: Promise<{ token
     for (const candidate of extracted.tasks) {
       const title = clean(candidate.title, 300);
       const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript);
-      const matchedAssignee = resolveAssignee(candidate.assignee, participantRows);
-      const assignee = matchedAssignee?.displayName ?? "";
+      const matchedAssignee = resolveAssignee(candidate.assignee, participantRows) ?? (evidenceSegment ? resolveAssignee(evidenceSegment.speakerName, participantRows) : null);
+      const assignee = matchedAssignee?.displayName ?? "Unassigned";
       if (!title || !evidenceSegment || candidate.confidence < MIN_SUGGESTION_CONFIDENCE || isNearDuplicate(title, taskTitles)) continue;
       taskTitles.push(title);
       const assigneeEmail = matchedAssignee?.email ?? null;
       const proposedDeadline = clean(candidate.deadline, 80) || null;
       const deadline = proposedDeadline && transcript.some((segment) => normalize(segment.content).includes(normalize(proposedDeadline))) ? proposedDeadline : null;
-      const readyForAcceptance = Boolean(assignee && candidate.confidence >= MIN_AUTOMATION_CONFIDENCE);
+      const readyForAcceptance = Boolean(matchedAssignee && candidate.confidence >= MIN_AUTOMATION_CONFIDENCE);
       const taskId = crypto.randomUUID();
       const [task] = await db.insert(tasks).values({
         id: taskId,
@@ -90,7 +90,7 @@ export async function POST(_request: Request, context: { params: Promise<{ token
       const title = clean(candidate.title, 400);
       const owner = clean(candidate.owner, 80) || "Meeting participants";
       const evidenceSegment = matchingEvidenceSegment(candidate.evidence, transcript);
-      if (!title || !evidenceSegment || candidate.confidence < MIN_AUTOMATION_CONFIDENCE || isNearDuplicate(title, decisionTitles)) continue;
+      if (!title || !evidenceSegment || candidate.confidence < 0.48 || isNearDuplicate(title, decisionTitles)) continue;
       decisionTitles.push(title);
       const [decision] = await db.insert(decisions).values({
         id: crypto.randomUUID(),
@@ -134,7 +134,7 @@ function matchingEvidenceSegment(evidence: string, transcript: EvidenceSegment[]
       const segmentWords = new Set(normalizedSegment.split(" ").filter((word) => word.length > 2));
       const overlap = [...evidenceWords].filter((word) => segmentWords.has(word)).length;
       const score = normalizedSegment.includes(normalizedEvidence) || normalizedEvidence.includes(normalizedSegment) ? 1 : evidenceWords.size ? overlap / evidenceWords.size : 0;
-      if (score >= 0.6 && score > bestScore) {
+      if (score >= 0.35 && score > bestScore) {
         bestSegment = transcript[index];
         bestScore = score;
       }
