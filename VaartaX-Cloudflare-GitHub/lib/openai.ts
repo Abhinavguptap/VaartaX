@@ -107,8 +107,7 @@ export async function extractMeetingUpdates(input: {
   existingDecisions: Array<{ title: string; decisionOwner: string }>;
 }): Promise<ExtractedMeetingUpdates> {
   const record = JSON.stringify({ meeting: input.title, participants: input.participants, existingTasks: input.existingTasks.slice(-100), existingDecisions: input.existingDecisions.slice(-100), transcript: input.transcript.slice(-48) });
-  const parsed = await cloudflareJson<ExtractedMeetingUpdates>({
-    systemInstruction: [
+  const systemInstruction = [
       "You are VaartaX's real-time accountability extractor, acting like an experienced chief of staff.",
       "Understand intent rather than spotting keywords.",
       "Recognize natural commitments, direct assignments, accepted requests, agreed next steps, and clearly confirmed choices.",
@@ -124,12 +123,47 @@ export async function extractMeetingUpdates(input: {
       "Write concise self-contained action and decision titles.",
       "Evidence must be a short faithful excerpt from the supplied transcript.",
       "Confidence must reflect how explicit and unambiguous the commitment is.",
-    ].join(" "),
-    prompt: `Analyze this current meeting record:\n${record}`,
-    maxOutputTokens: 900,
-    schema: extractionSchema,
-  });
+    ].join(" ");
+  const prompt = `Analyze this current meeting record:\n${record}`;
+  const env = getRuntimeEnv();
+  const parsed = env.GEMINI_API_KEY
+    ? await geminiJson<ExtractedMeetingUpdates>(env.GEMINI_API_KEY, env.GEMINI_MODEL || "gemini-3.5-flash", systemInstruction, prompt)
+    : await cloudflareJson<ExtractedMeetingUpdates>({ systemInstruction, prompt, maxOutputTokens: 1800, schema: extractionSchema });
   return { tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [], decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [] };
+}
+
+async function geminiJson<T>(apiKey: string, model: string, systemInstruction: string, prompt: string): Promise<T> {
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: 1800,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            tasks: { type: "ARRAY", items: { type: "OBJECT", properties: {
+              title: { type: "STRING" }, assignee: { type: "STRING" }, assigneeEmail: { type: "STRING", nullable: true }, deadline: { type: "STRING", nullable: true }, confidence: { type: "NUMBER" }, evidence: { type: "STRING" },
+            }, required: ["title", "assignee", "assigneeEmail", "deadline", "confidence", "evidence"] } },
+            decisions: { type: "ARRAY", items: { type: "OBJECT", properties: {
+              title: { type: "STRING" }, owner: { type: "STRING" }, confidence: { type: "NUMBER" }, evidence: { type: "STRING" },
+            }, required: ["title", "owner", "confidence", "evidence"] } },
+          },
+          required: ["tasks", "decisions"],
+        },
+      },
+    }),
+  });
+  const payload = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>; error?: { message?: string } };
+  if (!response.ok) throw new Error(`Gemini extraction failed (${response.status}): ${payload.error?.message ?? "request rejected"}`);
+  const text = payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim();
+  if (!text) throw new Error("Gemini returned no structured meeting extraction");
+  try { return JSON.parse(stripCodeFence(text)) as T; }
+  catch { throw new Error("Gemini returned invalid structured meeting data"); }
 }
 
 async function cloudflareText(input: { systemInstruction: string; prompt: string; maxOutputTokens: number }): Promise<string> {
