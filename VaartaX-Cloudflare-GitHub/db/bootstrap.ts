@@ -45,6 +45,9 @@ CREATE INDEX IF NOT EXISTS recordings_owner_created_idx ON recordings (owner_ema
 CREATE TABLE IF NOT EXISTS auth_credentials (email TEXT PRIMARY KEY NOT NULL, password_hash TEXT NOT NULL, recovery_code_hash TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
 CREATE TABLE IF NOT EXISTS company_brain_documents (id TEXT PRIMARY KEY NOT NULL, owner_email TEXT NOT NULL, file_name TEXT NOT NULL, content_type TEXT NOT NULL, object_key TEXT NOT NULL, extracted_text TEXT DEFAULT '' NOT NULL, status TEXT DEFAULT 'indexed' NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
 CREATE INDEX IF NOT EXISTS company_brain_owner_created_idx ON company_brain_documents (owner_email, created_at);
+CREATE TABLE IF NOT EXISTS company_brain_chunks (id TEXT PRIMARY KEY NOT NULL, document_id TEXT NOT NULL, owner_email TEXT NOT NULL, chunk_index INTEGER NOT NULL, content TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
+CREATE INDEX IF NOT EXISTS company_brain_chunks_owner_idx ON company_brain_chunks (owner_email, document_id);
+CREATE UNIQUE INDEX IF NOT EXISTS company_brain_chunks_document_index_idx ON company_brain_chunks (document_id, chunk_index);
 CREATE TABLE IF NOT EXISTS password_resets (id TEXT PRIMARY KEY NOT NULL, email TEXT NOT NULL, token_hash TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS password_resets_token_hash_idx ON password_resets (token_hash);
 CREATE INDEX IF NOT EXISTS password_resets_email_created_idx ON password_resets (email, created_at);
