@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { companyBrainDocuments } from "@/db/schema";
+import { companyBrainChunks, companyBrainDocuments } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { routeError } from "@/lib/route-response";
@@ -58,7 +58,8 @@ export async function POST(request: Request) {
       httpMetadata: { contentType },
       customMetadata: { documentId: id, ownerEmailHash: namespace },
     });
-    const [document] = await getDb().insert(companyBrainDocuments).values({
+    const db = getDb();
+    const [document] = await db.insert(companyBrainDocuments).values({
       id,
       ownerEmail: actor.email,
       fileName: file.name.slice(0, 180),
@@ -73,6 +74,14 @@ export async function POST(request: Request) {
       status: companyBrainDocuments.status,
       createdAt: companyBrainDocuments.createdAt,
     });
+    const chunks = chunkDocument(extractedText);
+    if (chunks.length) await db.insert(companyBrainChunks).values(chunks.map((content, chunkIndex) => ({
+      id: crypto.randomUUID(),
+      documentId: id,
+      ownerEmail: actor.email,
+      chunkIndex,
+      content,
+    })));
     return Response.json({ document }, { status: 201 });
   } catch (error) {
     return routeError(error);
@@ -91,7 +100,7 @@ export async function DELETE(request: Request) {
     if (!document) return Response.json({ error: "Document not found" }, { status: 404 });
     const { BUCKET } = getRuntimeEnv();
     if (BUCKET) await BUCKET.delete(document.objectKey);
-    await db.delete(companyBrainDocuments).where(and(eq(companyBrainDocuments.id, id), eq(companyBrainDocuments.ownerEmail, actor.email)));
+    await db.delete(companyBrainChunks).where(and(eq(companyBrainChunks.documentId, id), eq(companyBrainChunks.ownerEmail, actor.email)));\n    await db.delete(companyBrainDocuments).where(and(eq(companyBrainDocuments.id, id), eq(companyBrainDocuments.ownerEmail, actor.email)));
     return Response.json({ deleted: true, id });
   } catch (error) {
     return routeError(error);
@@ -101,4 +110,24 @@ export async function DELETE(request: Request) {
 async function ownerNamespace(email: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email.toLowerCase()));
   return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+
+function chunkDocument(value: string) {
+  const text = value.replace(/\\r/g, "").trim();
+  const chunks: string[] = [];
+  const size = 1800;
+  const overlap = 220;
+  let start = 0;
+  while (start < text.length && chunks.length < 1200) {
+    let end = Math.min(text.length, start + size);
+    if (end < text.length) {
+      const boundary = Math.max(text.lastIndexOf("\\n", end), text.lastIndexOf(". ", end), text.lastIndexOf(" ", end - 100));
+      if (boundary > start + Math.floor(size * 0.55)) end = boundary + 1;
+    }
+    const chunk = text.slice(start, end).trim();
+    if (chunk) chunks.push(chunk);
+    if (end >= text.length) break;
+    start = Math.max(start + 1, end - overlap);
+  }
+  return chunks;
 }
