@@ -253,6 +253,11 @@ export const companyBrainDocuments = sqliteTable(
   {
     id: text("id").primaryKey(),
     ownerEmail: text("owner_email").notNull(),
+    organizationId: text("organization_id"),
+    visibility: text("visibility").notNull().default("private"),
+    status: text("status").notNull().default("indexed"),
+    downloadEnabled: integer("download_enabled", { mode: "boolean" }).notNull().default(false),
+    deviceBindingMode: text("device_binding_mode").notNull().default("none"),
     fileName: text("file_name").notNull(),
     contentType: text("content_type").notNull(),
     objectKey: text("object_key").notNull(),
@@ -282,6 +287,59 @@ export const companyBrainChunks = sqliteTable(
   ],
 );
 
+
+
+
+export const companyBrainDocumentUsers = sqliteTable("company_brain_document_users", {
+  id: text("id").primaryKey(),
+  documentId: text("document_id").notNull(),
+  userEmail: text("user_email").notNull(),
+  grantedByEmail: text("granted_by_email").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("brain_document_user_unique_idx").on(table.documentId, table.userEmail),
+  index("brain_document_user_email_idx").on(table.userEmail, table.documentId),
+]);
+
+export const companyBrainDocumentMeetings = sqliteTable("company_brain_document_meetings", {
+  id: text("id").primaryKey(),
+  documentId: text("document_id").notNull(),
+  meetingId: text("meeting_id").notNull(),
+  grantedByEmail: text("granted_by_email").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("brain_document_meeting_unique_idx").on(table.documentId, table.meetingId),
+  index("brain_document_meeting_meeting_idx").on(table.meetingId, table.documentId),
+]);
+
+export const companyBrainDevices = sqliteTable("company_brain_devices", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  deviceIdHash: text("device_id_hash").notNull(),
+  publicKey: text("public_key").notNull().default(""),
+  enrolledByEmail: text("enrolled_by_email").notNull(),
+  status: text("status").notNull().default("active"),
+  lastSeenAt: text("last_seen_at"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("brain_device_org_hash_unique_idx").on(table.organizationId, table.deviceIdHash),
+  index("brain_device_org_status_idx").on(table.organizationId, table.status),
+]);
+
+export const companyBrainAuditEvents = sqliteTable("company_brain_audit_events", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id"),
+  documentId: text("document_id"),
+  actorEmail: text("actor_email").notNull(),
+  action: text("action").notNull(),
+  deviceId: text("device_id"),
+  details: text("details").notNull().default("{}"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("brain_audit_org_created_idx").on(table.organizationId, table.createdAt),
+  index("brain_audit_document_created_idx").on(table.documentId, table.createdAt),
+]);
 
 /** Semantic vectors for transcript context retrieval. Original transcript remains in transcript_segments. */
 export const meetingTranscriptEmbeddings = sqliteTable(
