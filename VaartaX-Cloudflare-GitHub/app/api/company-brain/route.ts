@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { authSessions, companyBrainAuditEvents, companyBrainChunks, companyBrainDevices, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, meetingInvites, participants, passportOrganizationMembers, meetings } from "@/db/schema";
+import { authSessions, companyBrainAuditEvents, companyBrainChunks, companyBrainDevices, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, meetingInvites, participants, passportOrganizationMembers, passportOrganizations, meetings, users } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { routeError } from "@/lib/route-response";
@@ -69,6 +69,7 @@ export async function POST(request: Request) {
     if (organizationId && !orgIds.includes(organizationId)) return Response.json({ error: "You are not an active member of this organisation." }, { status: 403 });
     if (visibility !== "private" && !organizationId) return Response.json({ error: "Select the organisation this Brain document belongs to." }, { status: 400 });
     const isOrgAdmin = organisations.some(row => row.id === organizationId && ["admin", "issuer"].includes(row.role));
+    if (visibility !== "private" && !isOrgAdmin) return Response.json({ error: "Only an organisation administrator or authorised issuer can publish shared Brain documents." }, { status: 403 });
     const downloadEnabled = isOrgAdmin && form.get("downloadEnabled") === "true";
     const deviceBindingMode = downloadEnabled && form.get("deviceBindingMode") === "managed" ? "managed" : "none";
     const selectedUserEmails = visibility === "selected_people" ? String(form.get("userEmails") ?? "").split(",").map(v => v.trim().toLowerCase()).filter(Boolean).slice(0, 100) : [];
@@ -111,19 +112,22 @@ export async function POST(request: Request) {
     });
     if (visibility === "selected_people") {
       if (!selectedUserEmails.length) return Response.json({ error: "Choose at least one user for selected-people access." }, { status: 400 });
+      const existingUsers = await db.select({ email: passportOrganizationMembers.email }).from(passportOrganizationMembers)
+        .where(and(eq(passportOrganizationMembers.organizationId, organizationId), eq(passportOrganizationMembers.status, "active")));
+      const activeEmails = new Set(existingUsers.map(row => row.email.toLowerCase()));
       for (const email of selectedUserEmails) {
-        const [member] = await db.select({ email: passportOrganizationMembers.email }).from(passportOrganizationMembers)
-          .where(and(eq(passportOrganizationMembers.organizationId, organizationId), eq(passportOrganizationMembers.email, email), eq(passportOrganizationMembers.status, "active"))).limit(1);
-        if (!member) return Response.json({ error: "Selected users must be active members of this organisation." }, { status: 403 });
+        if (!activeEmails.has(email)) return Response.json({ error: "Selected users must be active members of this organisation." }, { status: 403 });
       }
       await db.insert(companyBrainDocumentUsers).values(selectedUserEmails.map(email => ({ id: crypto.randomUUID(), documentId: id, userEmail: email, grantedByEmail: actor.email })));
     }
     if (visibility === "selected_meetings") {
       if (!selectedMeetingIds.length) return Response.json({ error: "Choose at least one meeting." }, { status: 400 });
-      for (const meetingId of selectedMeetingIds) {
-        const [meeting] = await db.select({ id: meetings.id }).from(meetings).where(and(eq(meetings.id, meetingId), eq(meetings.ownerEmail, actor.email))).limit(1);
-        if (!meeting) return Response.json({ error: "Only meetings you own may receive document access." }, { status: 403 });
-      }
+      const allowedMeetings = await db.select({ id: meetings.id }).from(meetings)
+        .leftJoin(meetingInvites, eq(meetingInvites.meetingId, meetings.id))
+        .leftJoin(participants, eq(participants.meetingId, meetings.id))
+        .where(and(inArray(meetings.id, selectedMeetingIds), inArray(meetings.ownerEmail, [actor.email, ...orgIds])));
+      const validMeetingIds = new Set(allowedMeetings.map(row => row.id));
+      if (selectedMeetingIds.some(meetingId => !validMeetingIds.has(meetingId))) return Response.json({ error: "Selected meetings must belong to your account or organisation." }, { status: 403 });
       await db.insert(companyBrainDocumentMeetings).values(selectedMeetingIds.map(meetingId => ({ id: crypto.randomUUID(), documentId: id, meetingId, grantedByEmail: actor.email })));
     }
     await db.insert(companyBrainAuditEvents).values({ id: crypto.randomUUID(), organizationId: organizationId || null, documentId: id, actorEmail: actor.email, action: "document_uploaded", details: JSON.stringify({ visibility, downloadEnabled, deviceBindingMode }), createdAt: new Date().toISOString() });
@@ -158,6 +162,7 @@ export async function DELETE(request: Request) {
     const [userGrant] = await db.select({ id: companyBrainDocumentUsers.id }).from(companyBrainDocumentUsers)
       .where(and(eq(companyBrainDocumentUsers.documentId, id), eq(companyBrainDocumentUsers.userEmail, actor.email))).limit(1);
     const canAccess = document.ownerEmail === actor.email || (document.visibility === "workspace" && Boolean(orgMembership)) || Boolean(userGrant);
+    const [ownerUser] = await db.select({ accountType: users.accountType }).from(users).where(eq(users.email, document.ownerEmail)).limit(1);
     if (action === "download") {
       if (!canAccess || !document.downloadEnabled) return Response.json({ error: "Download is not enabled for this account." }, { status: 403 });
       const fingerprint = request.headers.get("x-vaartax-device-id") ?? "";
