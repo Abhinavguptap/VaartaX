@@ -464,11 +464,6 @@ function PassportView({ user, accountType }: { user: User; accountType: "individ
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Request failed"); return null; }
     finally { setBusy(false); }
   };
-  const createOrganization = async (event: FormEvent) => {
-    event.preventDefault();
-    const result = await post({ action: "create_organization", name: orgName, type: orgType });
-    if (result) { setOrgName(""); setMode("organisation"); }
-  };
   const requestPassport = async (event: FormEvent) => {
     event.preventDefault();
     const result = await post({ action: "request_passport", organizationCode: orgCode, message: requestMessage });
