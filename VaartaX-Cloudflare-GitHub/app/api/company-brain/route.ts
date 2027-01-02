@@ -181,6 +181,7 @@ export async function DELETE(request: Request) {
       return new Response(object.body, { headers: { "content-type": document.contentType, "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(document.fileName), "cache-control": "private, no-store" } });
     }
     if (!canAccess || (document.ownerEmail !== actor.email && !isAdmin)) return Response.json({ error: "Only the owner or organisation administrator can delete this document." }, { status: 403 });
+    if (document.ownerEmail !== actor.email && (!orgMembership || !["admin", "issuer"].includes(orgMembership.role))) return Response.json({ error: "Organisation issuer access required." }, { status: 403 });
     const { BUCKET } = getRuntimeEnv();
     if (BUCKET) await BUCKET.delete(document.objectKey);
     await db.delete(companyBrainChunks).where(eq(companyBrainChunks.documentId, id));
