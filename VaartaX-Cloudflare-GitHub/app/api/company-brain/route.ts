@@ -293,7 +293,8 @@ async function extractDocumentText(file: File, contentType: string, extension: s
 }
 
 async function inflateBytes(bytes: Uint8Array, format: string) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format as CompressionFormat));
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream(format as CompressionFormat));
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
