@@ -60,13 +60,15 @@ export async function GET() {
     ]);
     const grantMap = new Map(grants.map(row => [row.documentId, row]));
     const unique = new Map([...owned, ...shared, ...adminDocs].map(row => [row.id, row]));
-    const documents = [...unique.values()].map(({ ownerEmail, ...row }) => ({
-      ...row,
-      isOwner: ownerEmail === actor.email,
-      isAdmin: Boolean(row.organizationId && adminOrgIds.includes(row.organizationId)),
-      canDownload: Boolean(grantMap.get(row.id)?.canDownload),
-      assignedDeviceId: grantMap.get(row.id)?.deviceId ?? null,
-    }));
+    const documents = [...unique.values()]
+      .filter(row => !row.organizationId || orgIds.includes(row.organizationId))
+      .map(({ ownerEmail, ...row }) => ({
+        ...row,
+        isOwner: ownerEmail === actor.email,
+        isAdmin: Boolean(row.organizationId && adminOrgIds.includes(row.organizationId)),
+        canDownload: Boolean(grantMap.get(row.id)?.canDownload),
+        assignedDeviceId: grantMap.get(row.id)?.deviceId ?? null,
+      }));
     return Response.json({ documents });
   } catch (error) {
     return routeError(error);
@@ -213,8 +215,11 @@ export async function DELETE(request: Request) {
       eq(companyBrainDocumentUsers.userEmail, actor.email),
       eq(companyBrainDocumentUsers.canView, true),
     )).limit(1);
-    const canView = document.ownerEmail === actor.email || isAdmin || Boolean(grant);
-    if (!canView) return Response.json({ error: "You do not have access to this Brain item." }, { status: 403 });
+    const isActiveOrgMember = Boolean(orgMembership);
+    const canView = document.organizationId
+      ? isActiveOrgMember && (document.ownerEmail === actor.email || isAdmin || Boolean(grant))
+      : document.ownerEmail === actor.email || Boolean(grant);
+    if (!canView) return Response.json({ error: "You do not have access to this Brain item or your organisation membership is inactive." }, { status: 403 });
 
     if (action === "download") {
       if (!isAdmin) {
