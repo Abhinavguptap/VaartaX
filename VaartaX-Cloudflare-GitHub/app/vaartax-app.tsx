@@ -9,10 +9,10 @@ import {
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
   ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink, Play, ListChecks, Send,
-  Pencil, AlertTriangle,
+  Pencil, AlertTriangle, Building2, GraduationCap, Award, BriefcaseBusiness, Trash2,
 } from "lucide-react";
 
-type View = "Overview" | "Meetings" | "Tasks" | "Settings";
+type View = "Overview" | "Meetings" | "Tasks" | "Brain" | "Passport" | "Settings";
 type User = { email: string; displayName: string };
 type Meeting = {
   id: string; title: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null;
@@ -31,6 +31,7 @@ const nav: Array<{ label: View; icon: typeof LayoutDashboard }> = [
   { label: "Overview", icon: LayoutDashboard },
   { label: "Meetings", icon: Video },
   { label: "Tasks", icon: CheckSquare2 },
+  { label: "Passport", icon: ShieldCheck },
   { label: "Settings", icon: Settings },
 ];
 
@@ -140,7 +141,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
             <MeetingsView actor={data.actor} meetings={data.meetings} tasks={data.tasks} decisions={data.decisions} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
             <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
+          ) : view === "Passport" ? <PassportView user={data.actor} /> : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
         </div>
       </section>
 
@@ -405,6 +406,126 @@ function TasksView({ tasks, onToggle, meetingName, emptyAction }: { tasks: Task[
 
 function DecisionsView({ decisions, meetingName, emptyAction }: { decisions: Decision[]; meetingName: Map<string, string>; emptyAction: () => void }) {
   return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Decision record</span><h1>Decisions</h1><p>A clean log of decisions entered during your meetings.</p></div></section>{decisions.length ? <div className="decision-list">{decisions.map((decision) => <article className="decision-row vx-panel" key={decision.id}><span><Gavel size={19} /></span><div><small>{meetingName.get(decision.meetingId) ?? "Meeting"}</small><h2>{decision.title}</h2><p>Recorded by {decision.decisionOwner} · {formatDate(decision.createdAt)}</p></div></article>)}</div> : <section className="vx-panel"><Empty icon={Gavel} title="No decisions recorded" text="Participants can log decisions live in a meeting room." action="Start a meeting" onAction={emptyAction} /></section>}</div>;
+}
+
+
+type PassportOrganization = { id: string; name: string; type: string; role: string; status: string };
+type PassportRecord = { id: string; organizationId: string; organizationName: string; recordType: string; title: string; description: string; startDate: string | null; endDate: string | null; status: string; issuedByEmail: string; createdAt: string };
+type PassportCertification = { id: string; name: string; issuer: string; issueDate: string | null; expiryDate: string | null; credentialUrl: string; notes: string; createdAt: string };
+type PassportPayload = { passport: null | { id: string; passportCode: string; displayName: string; email: string; createdAt: string }; organizations: PassportOrganization[]; records: PassportRecord[]; certifications: PassportCertification[] };
+
+function PassportView({ user }: { user: User }) {
+  const [data, setData] = useState<PassportPayload>({ passport: null, organizations: [], records: [], certifications: [] });
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [orgName, setOrgName] = useState("");
+  const [orgType, setOrgType] = useState("employer");
+  const [selectedOrg, setSelectedOrg] = useState("");
+  const [recordType, setRecordType] = useState("employment");
+  const [recordTitle, setRecordTitle] = useState("");
+  const [recordDescription, setRecordDescription] = useState("");
+  const [certName, setCertName] = useState("");
+  const [certIssuer, setCertIssuer] = useState("");
+  const [certDate, setCertDate] = useState("");
+  const [certExpiry, setCertExpiry] = useState("");
+  const [certUrl, setCertUrl] = useState("");
+  const [editingCert, setEditingCert] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true); setError("");
+    try {
+      const response = await fetch("/api/passport", { cache: "no-store" });
+      const body = await response.json() as PassportPayload & { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not load Passport");
+      setData(body);
+      if (!selectedOrg && body.organizations[0]) setSelectedOrg(body.organizations[0].id);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load Passport"); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const post = async (payload: Record<string, unknown>) => {
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const response = await fetch("/api/passport", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Request failed");
+      await load(); setMessage("Saved successfully.");
+      return true;
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Request failed"); return false; }
+    finally { setBusy(false); }
+  };
+  const createOrganization = async (event: FormEvent) => {
+    event.preventDefault();
+    const ok = await post({ action: "create_organization", name: orgName, type: orgType });
+    if (ok) setOrgName("");
+  };
+  const createPassport = async () => {
+    if (!selectedOrg) return;
+    await post({ action: "create_passport", organizationId: selectedOrg });
+  };
+  const addRecord = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!data.passport || !selectedOrg) return;
+    const ok = await post({ action: "add_organisation_record", organizationId: selectedOrg, passportId: data.passport.id, recordType, title: recordTitle, description: recordDescription });
+    if (ok) { setRecordTitle(""); setRecordDescription(""); }
+  };
+  const saveCertification = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!certName.trim()) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const payload = { name: certName, issuer: certIssuer, issueDate: certDate, expiryDate: certExpiry, credentialUrl: certUrl, notes: "" };
+      const response = await fetch("/api/passport", {
+        method: editingCert ? "PATCH" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(editingCert ? { ...payload, id: editingCert } : { ...payload, action: "add_certification" }),
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not save certification");
+      setCertName(""); setCertIssuer(""); setCertDate(""); setCertExpiry(""); setCertUrl(""); setEditingCert(null);
+      await load(); setMessage("Certification saved as a self-declared record.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save certification"); }
+    finally { setBusy(false); }
+  };
+  const editCertification = (item: PassportCertification) => {
+    setEditingCert(item.id); setCertName(item.name); setCertIssuer(item.issuer); setCertDate(item.issueDate ?? ""); setCertExpiry(item.expiryDate ?? ""); setCertUrl(item.credentialUrl);
+  };
+  const deleteCertification = async (id: string) => {
+    if (!window.confirm("Delete this self-added certification?")) return;
+    setBusy(true); setError("");
+    try {
+      const response = await fetch(`/api/passport?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not delete certification");
+      await load(); setMessage("Certification deleted.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete certification"); }
+    finally { setBusy(false); }
+  };
+
+  if (loading) return <div className="vx-page"><LoadingState /></div>;
+  return <div className="vx-page page-in passport-page">
+    <section className="vx-page-title"><div><span className="eyebrow"><ShieldCheck size={14} /> Personal identity record</span><h1>VaartaX Passport</h1><p>A permanent identity created through a participating organisation. Organisations control the records they issue; you control your self-added certifications.</p></div><button className="btn btn-glass" onClick={() => void load()}><RefreshCw size={16} /> Refresh</button></section>
+    {error ? <p className="form-error passport-alert">{error}</p> : null}{message ? <p className="passport-success">{message}</p> : null}
+    {data.passport ? <section className="passport-hero vx-panel"><div className="passport-emblem"><ShieldCheck size={29} /></div><div className="passport-identity"><small>PERMANENT PASSPORT ID</small><h2>{data.passport.passportCode}</h2><p>{data.passport.displayName} · {data.passport.email}</p><span>Created through an organisation · {formatDate(data.passport.createdAt)}</span></div><div className="passport-disclaimer"><ShieldCheck size={17} /><span>VaartaX provides record infrastructure. It does not independently verify the factual accuracy of organisation-issued records.</span></div></section> : <section className="passport-empty vx-panel"><span><ShieldCheck size={28} /></span><h2>Your Passport has not been created yet</h2><p>A participating organisation must create your Passport ID. For this initial workspace, register an organisation and create the Passport through its administrator account.</p></section>}
+    <div className="passport-columns">
+      <section className="vx-panel passport-card"><div className="panel-head"><span><Building2 size={18} /></span><h2>Organisation workspace</h2></div><p className="passport-help">Register an employer, educational institution or professional organisation. Registration here creates a workspace; it is not independent verification of the organisation.</p>
+        <form className="passport-form" onSubmit={createOrganization}><label>Organisation name<input value={orgName} onChange={e => setOrgName(e.target.value)} placeholder="e.g. Example University" maxLength={160} required /></label><label>Organisation type<select value={orgType} onChange={e => setOrgType(e.target.value)}><option value="employer">Employer</option><option value="education">Educational institution</option><option value="professional">Professional organisation</option></select></label><button className="btn btn-primary" disabled={busy || orgName.trim().length < 2}><Plus size={15} /> Create organisation workspace</button></form>
+        {data.organizations.length ? <div className="passport-org-list">{data.organizations.map(org => <button key={org.id} className={selectedOrg === org.id ? "active" : ""} onClick={() => setSelectedOrg(org.id)}><Building2 size={17} /><span><strong>{org.name}</strong><small>{org.type} · {org.role}</small></span><CheckCircle2 size={16} /></button>)}</div> : <p className="passport-muted">No organisation workspaces yet.</p>}
+        {!data.passport && data.organizations.length ? <button className="btn btn-primary full" disabled={busy || !selectedOrg} onClick={() => void createPassport()}>Create my Passport through selected organisation</button> : null}
+      </section>
+      <section className="vx-panel passport-card"><div className="panel-head"><span><BriefcaseBusiness size={18} /></span><h2>Organisation-issued records</h2></div><p className="passport-help">Employment, education and membership records are attributed to the issuing organisation. They cannot be edited or deleted by the individual.</p>
+        {data.passport && data.organizations.length ? <form className="passport-form" onSubmit={addRecord}><label>Issuing organisation<select value={selectedOrg} onChange={e => setSelectedOrg(e.target.value)}>{data.organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select></label><label>Record type<select value={recordType} onChange={e => setRecordType(e.target.value)}><option value="employment">Employment</option><option value="education">Education</option><option value="membership">Membership</option></select></label><label>Record title<input value={recordTitle} onChange={e => setRecordTitle(e.target.value)} placeholder="e.g. Software Engineer" required maxLength={180} /></label><label>Description<textarea value={recordDescription} onChange={e => setRecordDescription(e.target.value)} placeholder="Optional details" maxLength={2000} /></label><button className="btn btn-primary" disabled={busy || !recordTitle.trim()}><Plus size={15} /> Add organisation record</button><small className="passport-muted">Pilot mode: this records the signed-in organisation administrator as issuer. Employee/student invitation and claim workflows are not yet included.</small></form> : <div className="passport-muted">Create a Passport and an organisation workspace to start adding records.</div>}
+        <div className="passport-record-list">{data.records.map(record => <article key={record.id}><span>{record.recordType === "education" ? <GraduationCap size={19} /> : <BriefcaseBusiness size={19} />}</span><div><strong>{record.title}</strong><small>{record.organizationName} · {record.recordType}</small>{record.description ? <p>{record.description}</p> : null}</div><em>Organisation-issued</em></article>)}</div>
+      </section>
+    </div>
+    <section className="vx-panel passport-card"><div className="panel-head"><span><Award size={18} /></span><h2>My certifications</h2></div><p className="passport-help">You can add, edit and remove your own certification entries. These are self-declared and are not verified by VaartaX.</p>
+      {data.passport ? <form className="passport-cert-form" onSubmit={saveCertification}><label>Certification name<input value={certName} onChange={e => setCertName(e.target.value)} placeholder="e.g. AWS Certified Cloud Practitioner" required maxLength={180} /></label><label>Issuer<input value={certIssuer} onChange={e => setCertIssuer(e.target.value)} placeholder="Certification provider" maxLength={180} /></label><label>Issue date<input type="date" value={certDate} onChange={e => setCertDate(e.target.value)} /></label><label>Expiry date<input type="date" value={certExpiry} onChange={e => setCertExpiry(e.target.value)} /></label><label className="passport-cert-url">Credential URL<input type="url" value={certUrl} onChange={e => setCertUrl(e.target.value)} placeholder="https://..." maxLength={500} /></label><button className="btn btn-primary" disabled={busy || !certName.trim()}>{editingCert ? <Pencil size={15} /> : <Plus size={15} />}{editingCert ? "Update certification" : "Add certification"}</button>{editingCert ? <button type="button" className="btn btn-glass" onClick={() => { setEditingCert(null); setCertName(""); setCertIssuer(""); setCertDate(""); setCertExpiry(""); setCertUrl(""); }}>Cancel edit</button> : null}</form> : <p className="passport-muted">An organisation must create your Passport ID before you can add certifications.</p>}
+      <div className="passport-cert-list">{data.certifications.map(item => <article key={item.id}><span><Award size={19} /></span><div><strong>{item.name}</strong><small>{item.issuer || "Issuer not specified"} · {item.issueDate || "Date not specified"}{item.expiryDate ? ` · Expires ${item.expiryDate}` : ""}</small>{item.credentialUrl ? <a href={item.credentialUrl} target="_blank" rel="noreferrer">Open credential <ExternalLink size={12} /></a> : null}</div><em>Self-added</em><button className="vx-icon" disabled={busy} onClick={() => editCertification(item)} aria-label={`Edit ${item.name}`}><Pencil size={15} /></button><button className="vx-icon" disabled={busy} onClick={() => void deleteCertification(item.id)} aria-label={`Delete ${item.name}`}><Trash2 size={15} /></button></article>)}</div>
+    </section>
+  </div>;
 }
 
 function SettingsView({ user, signOutPath, onProfileChanged }: { user: User; signOutPath: string | null; onProfileChanged: () => void }) {
