@@ -6,6 +6,7 @@ import { authSessions, users } from "@/db/schema";
 export type VaartaXUser = {
   displayName: string;
   email: string;
+  accountType: "individual" | "organisation";
 };
 
 export const SESSION_COOKIE = "vaartax_session";
@@ -21,6 +22,7 @@ export async function getVaartaXUser(): Promise<VaartaXUser | null> {
     .select({
       email: users.email,
       displayName: users.displayName,
+      accountType: users.accountType,
       expiresAt: authSessions.expiresAt,
     })
     .from(authSessions)
@@ -29,7 +31,7 @@ export async function getVaartaXUser(): Promise<VaartaXUser | null> {
     .limit(1);
 
   if (!row || new Date(row.expiresAt).getTime() <= Date.now()) return null;
-  return { email: row.email, displayName: row.displayName };
+  return { email: row.email, displayName: row.displayName, accountType: row.accountType === "organisation" ? "organisation" : "individual" };
 }
 
 export function sessionCookie(token: string, expiresAt: Date): string {
