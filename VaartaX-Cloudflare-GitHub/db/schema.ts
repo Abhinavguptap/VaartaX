@@ -4,6 +4,7 @@ import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqli
 export const users = sqliteTable("users", {
   email: text("email").primaryKey(),
   displayName: text("display_name").notNull(),
+  accountType: text("account_type").notNull().default("individual"),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
@@ -310,6 +311,10 @@ export const passportOrganizations = sqliteTable("passport_organizations", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   type: text("type").notNull(),
+  description: text("description").notNull().default(""),
+  officialEmail: text("official_email").notNull().default(""),
+  website: text("website").notNull().default(""),
+  contactName: text("contact_name").notNull().default(""),
   publicCode: text("public_code").notNull(),
   createdByEmail: text("created_by_email").notNull(),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
@@ -342,6 +347,7 @@ export const passportOrganizationMembers = sqliteTable("passport_organization_me
   email: text("email").notNull(),
   role: text("role").notNull().default("admin"),
   status: text("status").notNull().default("active"),
+  organizationUsername: text("organization_username").notNull().default(""),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
   uniqueIndex("passport_org_member_unique_idx").on(table.organizationId, table.email),
