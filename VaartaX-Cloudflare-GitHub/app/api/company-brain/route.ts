@@ -149,8 +149,6 @@ export async function DELETE(request: Request) {
     const isAdmin = Boolean(orgMembership && ["admin", "issuer"].includes(orgMembership.role));
     const [userGrant] = await db.select({ id: companyBrainDocumentUsers.id }).from(companyBrainDocumentUsers)
       .where(and(eq(companyBrainDocumentUsers.documentId, id), eq(companyBrainDocumentUsers.userEmail, actor.email))).limit(1);
-    const [meetingGrant] = await db.select({ id: companyBrainDocumentMeetings.id }).from(companyBrainDocumentMeetings)
-      .where(eq(companyBrainDocumentMeetings.documentId, id)).limit(1);
     const canAccess = document.ownerEmail === actor.email || (document.visibility === "workspace" && Boolean(orgMembership)) || Boolean(userGrant);
     if (action === "download") {
       if (!canAccess || !document.downloadEnabled) return Response.json({ error: "Download is not enabled for this account." }, { status: 403 });
