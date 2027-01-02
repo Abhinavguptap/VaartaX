@@ -1,6 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { companyBrainChunks, companyBrainDocuments, decisions, meetingChat, meetingInvites, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
+import { companyBrainChunks, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, passportOrganizationMembers, decisions, meetingChat, meetingInvites, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { askMeetingAI } from "@/lib/openai";
 import { routeError } from "@/lib/route-response";
@@ -56,12 +56,30 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     const knowledgeRows = await db.select({
       fileName: companyBrainDocuments.fileName,
       extractedText: companyBrainChunks.content,
+      documentId: companyBrainDocuments.id,
+      ownerEmail: companyBrainDocuments.ownerEmail,
+      organizationId: companyBrainDocuments.organizationId,
+      visibility: companyBrainDocuments.visibility,
     }).from(companyBrainChunks)
       .innerJoin(companyBrainDocuments, eq(companyBrainChunks.documentId, companyBrainDocuments.id))
       .where(and(eq(companyBrainChunks.ownerEmail, meeting.ownerEmail), eq(companyBrainDocuments.ownerEmail, meeting.ownerEmail)))
       .limit(1200);
+    const orgMemberships = await db.select({ organizationId: passportOrganizationMembers.organizationId })
+      .from(passportOrganizationMembers)
+      .where(and(eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active")));
+    const orgIds = new Set(orgMemberships.map(row => row.organizationId));
+    const selectedDocs = await db.select({ documentId: companyBrainDocumentUsers.documentId }).from(companyBrainDocumentUsers).where(eq(companyBrainDocumentUsers.userEmail, actor.email));
+    const allowedMeetings = await db.select({ documentId: companyBrainDocumentMeetings.documentId }).from(companyBrainDocumentMeetings).where(eq(companyBrainDocumentMeetings.meetingId, meeting.id));
+    const selectedDocIds = new Set(selectedDocs.map(row => row.documentId));
+    const meetingDocIds = new Set(allowedMeetings.map(row => row.documentId));
+    const authorisedKnowledge = knowledgeRows.filter(row =>
+      row.ownerEmail === actor.email ||
+      (row.visibility === "workspace" && Boolean(row.organizationId && orgIds.has(row.organizationId))) ||
+      selectedDocIds.has(row.documentId) ||
+      (row.visibility === "selected_meetings" && meetingDocIds.has(row.documentId))
+    );
     const queryTerms = [...new Set(question.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(0, 32);
-    const rankedKnowledge = knowledgeRows
+    const rankedKnowledge = authorisedKnowledge
       .map((chunk) => {
         const lower = chunk.extractedText.toLocaleLowerCase();
         const matches = queryTerms.map((term) => {
