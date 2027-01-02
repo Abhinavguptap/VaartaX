@@ -9,11 +9,11 @@ import {
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
   ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink, Play, ListChecks, Send,
-  Pencil, AlertTriangle,
+  Pencil, AlertTriangle, Building2, GraduationCap, Award, BriefcaseBusiness, Trash2, Users, Search,
 } from "lucide-react";
 
-type View = "Overview" | "Meetings" | "Tasks" | "Settings";
-type User = { email: string; displayName: string };
+type View = "Overview" | "Meetings" | "Tasks" | "Brain" | "Passport" | "People" | "Settings";
+type User = { email: string; displayName: string; accountType: "individual" | "organisation" };
 type Meeting = {
   id: string; title: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null;
   status: string; inviteToken: string; roomCode: string; createdAt: string; role: "host" | "participant";
@@ -31,11 +31,13 @@ const nav: Array<{ label: View; icon: typeof LayoutDashboard }> = [
   { label: "Overview", icon: LayoutDashboard },
   { label: "Meetings", icon: Video },
   { label: "Tasks", icon: CheckSquare2 },
+  { label: "Passport", icon: ShieldCheck },
+  { label: "People", icon: Users },
   { label: "Settings", icon: Settings },
 ];
 
 export default function VaartaXApp({ user, signOutPath }: { user: User; signOutPath: string | null }) {
-  const [view, setView] = useState<View>("Overview");
+  const [view, setView] = useState<View>(user.accountType === "organisation" ? "Passport" : "Overview");
   const [data, setData] = useState<Bootstrap>({ actor: user, meetings: [], tasks: [], decisions: [], recordings: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -106,7 +108,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <aside className={`vx-sidebar ${mobileNav ? "is-open" : ""}`}>
         <div className="vx-side-head"><VaartaXBrand priority /><button className="vx-icon mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={19} /></button></div>
         <nav className="vx-nav" aria-label="Workspace navigation">
-          {nav.map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
+          {nav.filter(({ label }) => user.accountType !== "organisation" || label === "Passport" || label === "People" || label === "Settings").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
         </nav>
         <div className="vx-profile">
           <ProfileAvatar key={profileVersion} name={data.actor.displayName} version={profileVersion} />
@@ -119,7 +121,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <section className="vx-workspace">
         <header className="vx-topbar">
           <div><button className="vx-icon mobile-only" onClick={() => setMobileNav(true)} aria-label="Open navigation"><Menu size={20} /></button><div><small>VaartaX workspace</small><strong>{view}</strong></div></div>
-          <div className="top-actions"><PwaInstallButton /><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button><button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
+          <div className="top-actions">{user.accountType === "individual" ? <><PwaInstallButton /><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button></> : <button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>}<button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
         </header>
 
         <div className="vx-content">
@@ -140,7 +142,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
             <MeetingsView actor={data.actor} meetings={data.meetings} tasks={data.tasks} decisions={data.decisions} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
             <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
+          ) : view === "Passport" ? <PassportView user={user} accountType={user.accountType} /> : view === "People" ? <PeopleView user={data.actor} /> : <SettingsView user={data.actor} accountType={user.accountType} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
         </div>
       </section>
 
@@ -407,8 +409,223 @@ function DecisionsView({ decisions, meetingName, emptyAction }: { decisions: Dec
   return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Decision record</span><h1>Decisions</h1><p>A clean log of decisions entered during your meetings.</p></div></section>{decisions.length ? <div className="decision-list">{decisions.map((decision) => <article className="decision-row vx-panel" key={decision.id}><span><Gavel size={19} /></span><div><small>{meetingName.get(decision.meetingId) ?? "Meeting"}</small><h2>{decision.title}</h2><p>Recorded by {decision.decisionOwner} · {formatDate(decision.createdAt)}</p></div></article>)}</div> : <section className="vx-panel"><Empty icon={Gavel} title="No decisions recorded" text="Participants can log decisions live in a meeting room." action="Start a meeting" onAction={emptyAction} /></section>}</div>;
 }
 
-function SettingsView({ user, signOutPath, onProfileChanged }: { user: User; signOutPath: string | null; onProfileChanged: () => void }) {
+
+
+type PassportOrganization = { id: string; name: string; type: string; publicCode: string; role: string; status: string };
+type PassportRecord = { id: string; organizationId: string; organizationName: string; recordType: string; title: string; description: string; startDate: string | null; endDate: string | null; status: string; issuedByEmail: string; createdAt: string };
+type PassportCertification = { id: string; name: string; issuer: string; issueDate: string | null; expiryDate: string | null; credentialUrl: string; notes: string; createdAt: string };
+type PassportRequest = { id: string; organizationId: string; organizationName?: string; organizationCode?: string; requesterEmail?: string; requesterName?: string; existingPassportId?: string | null; message: string; status: string; createdAt: string };
+type PassportMember = { id:string; organizationId:string; email:string; organizationUsername:string; memberStatus:string; joinedAt:string; endedAt:string|null; passportId:string|null; passportCode:string|null; displayName:string|null; employmentStartDate:string|null; employmentEndDate:string|null };
+type PassportPayload = { members: PassportMember[]; passport: null | { id: string; passportCode: string; displayName: string; email: string; createdAt: string }; organizations: PassportOrganization[]; records: PassportRecord[]; certifications: PassportCertification[]; requests: PassportRequest[]; myRequests: PassportRequest[] };
+
+function PassportView({ user, accountType }: { user: User; accountType: "individual" | "organisation" }) {
+  const [data, setData] = useState<PassportPayload>({ passport: null, organizations: [], members: [], records: [], certifications: [], requests: [], myRequests: [] });
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const mode = accountType === "organisation" ? "organisation" : "individual";
+  const [orgName, setOrgName] = useState("");
+  const [orgType, setOrgType] = useState("employer");
+  const [selectedOrg, setSelectedOrg] = useState("");
+  const [orgCode, setOrgCode] = useState("");
+  const [requestMessage, setRequestMessage] = useState("");
+  const [lookupCode, setLookupCode] = useState("");
+  const [lookup, setLookup] = useState<{ passport: { passportCode: string; displayName: string; email: string; createdAt: string }; records: PassportRecord[] } | null>(null);
+  const [recordType, setRecordType] = useState("employment");
+  const [recordTitle, setRecordTitle] = useState("");
+  const [recordDescription, setRecordDescription] = useState("");
+  const [recordStartDate, setRecordStartDate] = useState("");
+  const [recordEndDate, setRecordEndDate] = useState("");
+  const [certName, setCertName] = useState("");
+  const [certIssuer, setCertIssuer] = useState("");
+  const [certDate, setCertDate] = useState("");
+  const [certExpiry, setCertExpiry] = useState("");
+  const [certUrl, setCertUrl] = useState("");
+  const [editingCert, setEditingCert] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true); setError("");
+    try {
+      const response = await fetch("/api/passport", { cache: "no-store" });
+      const body = await response.json() as PassportPayload & { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not load Passport");
+      setData(body);
+      if (!selectedOrg && body.organizations[0]) setSelectedOrg(body.organizations[0].id);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load Passport"); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const post = async (payload: Record<string, unknown>) => {
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const response = await fetch("/api/passport", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+      const body = await response.json() as { error?: string; status?: string };
+      if (!response.ok) throw new Error(body.error ?? "Request failed");
+      await load(); setMessage("Request completed successfully.");
+      return body;
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Request failed"); return null; }
+    finally { setBusy(false); }
+  };
+  const requestPassport = async (event: FormEvent) => {
+    event.preventDefault();
+    const result = await post({ action: "request_passport", organizationCode: orgCode, message: requestMessage });
+    if (result) { setOrgCode(""); setRequestMessage(""); }
+  };
+  const reviewRequest = async (requestId: string, decision: "approve" | "reject") => {
+    if (!selectedOrg) return;
+    await post({ action: "review_request", organizationId: selectedOrg, requestId, decision });
+  };
+  const lookupMember = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedOrg) return;
+    setBusy(true); setError(""); setLookup(null);
+    try {
+      const response = await fetch("/api/passport", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "lookup_passport", organizationId: selectedOrg, passportCode: lookupCode }) });
+      const body = await response.json() as { error?: string; passport?: { id: string; passportCode: string; displayName: string; email: string; createdAt: string }; records?: PassportRecord[]; certifications?: PassportCertification[] };
+      if (!response.ok || !body.passport) throw new Error(body.error ?? "Member not found");
+      setLookup({ passport: body.passport, records: body.records ?? [], certifications: body.certifications ?? [] });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Lookup failed"); }
+    finally { setBusy(false); }
+  };
+  const addRecord = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!lookup || !selectedOrg) return;
+    const result = await post({ action: "add_organisation_record", organizationId: selectedOrg, passportId: lookup.passport.id, recordType, title: recordTitle, description: recordDescription, startDate: recordStartDate, endDate: recordEndDate });
+    if (result) { setRecordTitle(""); setRecordDescription(""); setRecordStartDate(""); setRecordEndDate(""); await lookupMember({ preventDefault: () => {} } as FormEvent); }
+  };
+  const saveCertification = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!certName.trim()) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const payload = { name: certName, issuer: certIssuer, issueDate: certDate, expiryDate: certExpiry, credentialUrl: certUrl, notes: "" };
+      const response = await fetch("/api/passport", { method: editingCert ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(editingCert ? { ...payload, id: editingCert } : { ...payload, action: "add_certification" }) });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not save certification");
+      setCertName(""); setCertIssuer(""); setCertDate(""); setCertExpiry(""); setCertUrl(""); setEditingCert(null);
+      await load(); setMessage("Certification saved as a self-declared record.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save certification"); }
+    finally { setBusy(false); }
+  };
+  const editCertification = (item: PassportCertification) => { setEditingCert(item.id); setCertName(item.name); setCertIssuer(item.issuer); setCertDate(item.issueDate ?? ""); setCertExpiry(item.expiryDate ?? ""); setCertUrl(item.credentialUrl); };
+  const deleteCertification = async (id: string) => {
+    if (!window.confirm("Delete this self-added certification?")) return;
+    setBusy(true); setError("");
+    try {
+      const response = await fetch(`/api/passport?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not delete certification");
+      await load(); setMessage("Certification deleted.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete certification"); }
+    finally { setBusy(false); }
+  };
+
+  if (loading) return <div className="vx-page"><LoadingState /></div>;
+  const pendingRequests = data.requests.filter(item => item.organizationId === selectedOrg && item.status === "pending");
+  return <div className="vx-page page-in passport-page">
+    <section className="vx-page-title"><div><span className="eyebrow"><ShieldCheck size={14} /> Organisation-issued identity</span><h1>VaartaX Passport</h1><p>Separate portals for individuals and participating organisations. Organisations issue Passport IDs; individuals manage only their own certifications.</p></div><button className="btn btn-glass" onClick={() => void load()}><RefreshCw size={16} /> Refresh</button></section>
+    <div className="passport-account-context"><span>{mode === "organisation" ? <Building2 size={17}/> : <UserRound size={17}/>}</span><div><strong>{mode === "organisation" ? "Organisation administration" : "Individual Passport"}</strong><small>{mode === "organisation" ? "Manage membership requests, Passport issuance and organisation access." : "Manage your Passport, membership requests and self-added certifications."}</small></div></div>
+    {error ? <p className="form-error passport-alert">{error}</p> : null}{message ? <p className="passport-success">{message}</p> : null}
+
+    {mode === "individual" ? <>
+      {data.passport ? <section className="passport-hero vx-panel"><div className="passport-emblem"><ShieldCheck size={29} /></div><div className="passport-identity"><small>ORGANISATION-ISSUED PASSPORT ID</small><h2>{data.passport.passportCode}</h2><p>{data.passport.displayName} · {data.passport.email}</p><span>Issued through a participating organisation · {formatDate(data.passport.createdAt)}</span></div><div className="passport-disclaimer"><ShieldCheck size={17} /><span>Organisation records are controlled by their issuing organisation. VaartaX does not independently verify their factual accuracy.</span></div></section> : <section className="passport-empty vx-panel"><span><ShieldCheck size={28} /></span><h2>You don't have a Passport ID yet</h2><p>Request one from your employer, university, educational institution or NGO. The organisation reviews your request and creates your permanent Passport ID after approval.</p></section>}
+      <section className="vx-panel passport-card"><div className="panel-head"><span><Building2 size={18} /></span><h2>Request a Passport from an organisation</h2></div><p className="passport-help">Ask the organisation for its unique VaartaX Organisation ID. Your request will appear in its organisation portal. Your Passport is created only after approval.</p><form className="passport-form passport-request-form" onSubmit={requestPassport}><label>Organisation ID<input value={orgCode} onChange={e => setOrgCode(e.target.value.toUpperCase())} placeholder="VTX-ORG-XXXXXXXXXX" required maxLength={40} /></label><label>Message (optional)<textarea value={requestMessage} onChange={e => setRequestMessage(e.target.value)} placeholder="Your department, course, employee number or context (avoid sensitive details)" maxLength={500} /></label><button className="btn btn-primary" disabled={busy || !orgCode.trim()}><Send size={15} /> Send Passport request</button></form>
+        <div className="passport-record-list">{data.myRequests.map(item => <article key={item.id}><span><Building2 size={18} /></span><div><strong>{item.organizationName}</strong><small>{item.organizationCode} · Requested {formatDate(item.createdAt)}</small></div><em className={item.status === "approved" ? "passport-status-approved" : ""}>{item.status}</em></article>)}</div>
+      </section>
+      {data.passport ? <section className="vx-panel passport-card"><div className="panel-head"><span><BriefcaseBusiness size={18} /></span><h2>Organisation-issued profile records</h2></div><p className="passport-help">These records are maintained by the organisation that issued them. You cannot edit or delete organisation-issued information.</p><div className="passport-record-list">{data.records.map(record => <article key={record.id}><span>{record.recordType === "education" ? <GraduationCap size={19} /> : <BriefcaseBusiness size={19} />}</span><div><strong>{record.title}</strong><small>{record.organizationName} · {record.recordType}</small>{record.description ? <p>{record.description}</p> : null}</div><em>Organisation-issued</em></article>)}</div></section> : null}
+      <section className="vx-panel passport-card"><div className="panel-head"><span><Award size={18} /></span><h2>My certifications</h2></div><p className="passport-help">Only certifications can be added, edited or removed by you. These are self-declared and are not verified by VaartaX.</p>
+        {data.passport ? <form className="passport-cert-form" onSubmit={saveCertification}><label>Certification name<input value={certName} onChange={e => setCertName(e.target.value)} placeholder="e.g. AWS Certified Cloud Practitioner" required maxLength={180} /></label><label>Issuer<input value={certIssuer} onChange={e => setCertIssuer(e.target.value)} placeholder="Certification provider" maxLength={180} /></label><label>Issue date<input type="date" value={certDate} onChange={e => setCertDate(e.target.value)} /></label><label>Expiry date<input type="date" value={certExpiry} onChange={e => setCertExpiry(e.target.value)} /></label><label className="passport-cert-url">Credential URL<input type="url" value={certUrl} onChange={e => setCertUrl(e.target.value)} placeholder="https://..." maxLength={500} /></label><button className="btn btn-primary" disabled={busy || !certName.trim()}>{editingCert ? <Pencil size={15} /> : <Plus size={15} />}{editingCert ? "Update certification" : "Add certification"}</button>{editingCert ? <button type="button" className="btn btn-glass" onClick={() => { setEditingCert(null); setCertName(""); setCertIssuer(""); setCertDate(""); setCertExpiry(""); setCertUrl(""); }}>Cancel edit</button> : null}</form> : <p className="passport-muted">Certifications become available after an organisation issues your Passport ID.</p>}
+        <div className="passport-cert-list">{data.certifications.map(item => <article key={item.id}><span><Award size={19} /></span><div><strong>{item.name}</strong><small>{item.issuer || "Issuer not specified"} · {item.issueDate || "Date not specified"}{item.expiryDate ? ` · Expires ${item.expiryDate}` : ""}</small>{item.credentialUrl ? <a href={item.credentialUrl} target="_blank" rel="noreferrer">Open credential <ExternalLink size={12} /></a> : null}</div><em>Self-added</em><button className="vx-icon" disabled={busy} onClick={() => editCertification(item)} aria-label={`Edit ${item.name}`}><Pencil size={15} /></button><button className="vx-icon" disabled={busy} onClick={() => void deleteCertification(item.id)} aria-label={`Delete ${item.name}`}><Trash2 size={15} /></button></article>)}</div>
+      </section>
+    </> : <>
+      {data.organizations.length ? <section className="vx-panel passport-card"><div className="panel-head"><span><Users size={18} /></span><h2>Organisation dashboard</h2></div><label className="passport-org-select">Select organisation<select value={selectedOrg} onChange={e => { setSelectedOrg(e.target.value); setLookup(null); }} >{data.organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select></label>
+        {data.organizations.find(org => org.id === selectedOrg) ? <div className="passport-org-code"><div><small>YOUR ORGANISATION ID</small><strong>{data.organizations.find(org => org.id === selectedOrg)?.publicCode}</strong><span>Share this ID with employees, students or members so they can request a Passport.</span></div><button className="btn btn-glass" onClick={() => { const code = data.organizations.find(org => org.id === selectedOrg)?.publicCode ?? ""; void navigator.clipboard?.writeText(code); setMessage("Organisation ID copied."); }}><Copy size={15} /> Copy ID</button></div> : null}
+        <div className="passport-section-heading"><h3>Incoming Passport requests</h3><span>{pendingRequests.length} pending</span></div>
+        {pendingRequests.length ? <div className="passport-request-list">{pendingRequests.map(item => <article key={item.id}><div><strong>{item.requesterName}</strong><small>{item.requesterEmail}</small>{item.message ? <p>{item.message}</p> : null}<small>Received {formatDate(item.createdAt)}{item.existingPassportId ? " · Existing Passport will be linked" : " · New Passport will be issued on approval"}</small></div><div className="passport-request-actions"><button className="btn btn-primary" disabled={busy} onClick={() => void reviewRequest(item.id,"approve")}><Check size={14} /> Approve & issue ID</button><button className="btn btn-glass" disabled={busy} onClick={() => void reviewRequest(item.id,"reject")}><X size={14} /> Reject</button></div></article>)}</div> : <p className="passport-muted">No pending requests for this organisation.</p>}
+                <div className="passport-section-heading"><h3>Find an existing member</h3></div>
+        <p className="passport-help">Look up a member by their Passport ID to review their profile and add an organisation-issued employment, education or membership record.</p>
+        <form className="passport-lookup-form" onSubmit={lookupMember}><input value={lookupCode} onChange={e => setLookupCode(e.target.value.toUpperCase())} placeholder="Enter member Passport ID (VTX-...)" required/><button className="btn btn-primary" disabled={busy || !lookupCode.trim()}><Search size={15}/> Find member</button></form>
+        {lookup ? <div className="passport-member-result"><div className="passport-member-head"><div><small>APPROVED MEMBER</small><h3>{lookup.passport.displayName}</h3><p>{lookup.passport.email} · {lookup.passport.passportCode}</p></div><span className="passport-access-label">Organisation access</span></div>
+          <div className="passport-record-list">{lookup.records.map(record => <article key={record.id}><span><BriefcaseBusiness size={18}/></span><div><strong>{record.title}</strong><small>{record.organizationName} · {record.recordType} · {record.startDate || "Start date not set"}{record.endDate ? " · Ended "+record.endDate : " · Present"}</small>{record.description ? <p>{record.description}</p> : null}</div><em>Organisation-issued</em></article>)}</div>
+          <form className="passport-form passport-add-record" onSubmit={addRecord}><h3>Add an organisation-issued record</h3><label>Record type<select value={recordType} onChange={e => setRecordType(e.target.value)}><option value="employment">Employment</option><option value="education">Education</option><option value="membership">Membership</option></select></label><label>Title<input value={recordTitle} onChange={e => setRecordTitle(e.target.value)} placeholder="Job title, course or membership" required/></label><div className="passport-date-fields"><label>Started on<input type="date" value={recordStartDate} onChange={e => setRecordStartDate(e.target.value)}/></label><label>Ended on (leave blank if current)<input type="date" value={recordEndDate} onChange={e => setRecordEndDate(e.target.value)}/></label></div><label>Description<textarea value={recordDescription} onChange={e => setRecordDescription(e.target.value)}/></label><button className="btn btn-primary" disabled={busy || !recordTitle.trim()}><Plus size={15}/> Add organisation record</button></form>
+        </div> : null}
+      </section> : <p className="passport-muted">Create an organisation portal to receive requests.</p>}
+    </>}
+  </div>;
+}
+
+
+
+function PeopleView({ user }: { user: User }) {
+  const [data, setData] = useState<PassportPayload>({ passport: null, organizations: [], members: [], records: [], certifications: [], requests: [], myRequests: [] });
+  const [selectedOrg, setSelectedOrg] = useState("");
+  const [searchBy, setSearchBy] = useState<"passport" | "organisation">("passport");
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const load = async () => {
+    setLoading(true); setError("");
+    try {
+      const response = await fetch("/api/passport", { cache: "no-store" });
+      const body = await response.json() as PassportPayload & { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not load organisation people");
+      setData(body);
+      setSelectedOrg(current => current || body.organizations[0]?.id || "");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load organisation people"); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  const organization = data.organizations.find(item => item.id === selectedOrg);
+  const members = data.members.filter(member => member.organizationId === selectedOrg);
+  const normalized = query.trim().toUpperCase();
+  const filtered = members.filter(member => !normalized || (searchBy === "passport" ? (member.passportCode ?? "").toUpperCase().includes(normalized) : (member.organizationUsername ?? "").toUpperCase().includes(normalized)));
+  return <div className="vx-page page-in passport-page people-page">
+    <section className="vx-page-title"><div><span className="eyebrow"><Users size={14}/> Organisation directory</span><h1>People</h1><p>Manage organisation members, their issued IDs and membership timelines.</p></div><button className="btn btn-glass" onClick={() => void load()}><RefreshCw size={16}/> Refresh</button></section>
+    {error ? <p className="form-error passport-alert">{error}</p> : null}
+    {loading ? <LoadingState/> : !organization ? <section className="vx-panel passport-empty"><span><Building2 size={28}/></span><h2>Organisation not found</h2><p>This account does not currently have an active organisation workspace.</p></section> : <>
+      <section className="people-context-grid">
+        <div className="vx-panel people-context-card"><span><Building2 size={18}/></span><div><small>ORGANISATION</small><strong>{organization.name}</strong><select aria-label="Select organisation" value={selectedOrg} onChange={event => setSelectedOrg(event.target.value)}>{data.organizations.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div></div>
+        <div className="vx-panel people-context-card"><span><Hash size={18}/></span><div><small>ORGANISATION ID</small><strong className="people-org-code">{organization.publicCode}</strong><button className="btn btn-glass compact" onClick={() => { void navigator.clipboard?.writeText(organization.publicCode); }}> <Copy size={14}/> Copy ID</button></div></div>
+      </section>
+      <section className="vx-panel people-admin-card"><div className="people-admin-avatar">{initials(user.displayName)}</div><div><small>ORGANISATION ADMINISTRATOR</small><h2>{user.displayName}</h2><p>{user.email} · Managing this organisation</p></div><span className="people-admin-role"><ShieldCheck size={15}/> Organisation admin</span></section>
+      <section className="vx-panel passport-card people-directory-card">
+        <div className="panel-head"><span><Users size={18}/></span><h2>Organisation members</h2></div>
+        <p className="passport-help">The administrator is shown separately above and is not treated as an employee or Passport holder. This list contains people who have joined the organisation.</p>
+        <div className="people-search-row">
+          <label className="people-search-select"><span>Search by</span><select value={searchBy} onChange={event => setSearchBy(event.target.value as "passport" | "organisation")}><option value="passport">Passport ID</option><option value="organisation">Organisation ID</option></select></label>
+          <label className="people-search-input"><span className="sr-only">Search members</span><Search size={17}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={searchBy === "passport" ? "Search by Passport ID…" : "Search by Organisation ID…"}/>{query ? <button type="button" className="vx-icon" onClick={() => setQuery("")} aria-label="Clear search"><X size={15}/></button> : null}</label>
+        </div>
+        <div className="people-results-meta"><span>{filtered.length} of {members.length} people</span>{query ? <span>Filtered by {searchBy === "passport" ? "Passport ID" : "Organisation ID"}</span> : null}</div>
+        <div className="org-member-table-wrap"><table className="org-member-table"><thead><tr><th>Person</th><th>Passport ID</th><th>Organisation ID</th><th>Started</th><th>Ended</th><th>Access</th></tr></thead><tbody>
+          {filtered.map(member => <tr key={member.id}><td><strong>{member.displayName || member.email}</strong><small>{member.email}</small></td><td><code>{member.passportCode || "Pending Passport"}</code></td><td><code>{member.organizationUsername || "—"}</code></td><td>{member.employmentStartDate || formatDate(member.joinedAt)}</td><td>{member.employmentEndDate || member.endedAt?.slice(0, 10) || "—"}</td><td><span className={member.memberStatus === "active" ? "org-member-active" : "org-member-inactive"}>{member.memberStatus === "active" ? "Active" : member.memberStatus === "pending_activation" ? "Pending activation" : "Inactive"}</span></td></tr>)}
+          {filtered.length === 0 ? <tr><td colSpan={6}>{query ? "No members match this ID." : "No members have joined this organisation yet."}</td></tr> : null}
+        </tbody></table></div>
+      </section>
+    </>}
+  </div>;
+}
+
+function SettingsView({ user, accountType, signOutPath, onProfileChanged }: { user: User; accountType: "individual" | "organisation"; signOutPath: string | null; onProfileChanged: () => void }) {
+  if (accountType === "organisation") return <OrganisationSettings user={user} signOutPath={signOutPath} />;
   return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow">Account & security</span><h1>Settings</h1><p>Identity, integrations, and data controls for your VaartaX account.</p></div></section><div className="settings-grid"><ProfilePictureSettings user={user} onChanged={onProfileChanged} /><section className="vx-panel settings-card"><div className="setting-icon"><UserRound size={21} /></div><div><small>Signed-in account</small><h2>{user.displayName}</h2><p>{user.email}</p></div>{signOutPath ? <a className="btn btn-glass" href={signOutPath}>Sign out</a> : null}</section><section className="vx-panel integration-card"><div className="setting-icon"><Puzzle size={21} /></div><div><small>Plugin and app integrations</small><h2>Use VaartaX with your existing meeting platform</h2><p>Import recordings from Microsoft Teams, Google Meet, Zoom, Webex, or any other platform now. Live in-meeting plugins require provider OAuth credentials and marketplace approval.</p><div className="integration-platforms"><span>Microsoft Teams</span><span>Google Meet</span><span>Zoom</span><span>Other apps</span></div></div><a className="btn btn-glass" href="#integration-roadmap" onClick={(event) => { event.preventDefault(); window.alert("The VaartaX integration layer is ready for provider registration. Next: create Microsoft, Google, and Zoom developer apps, add OAuth credentials, then submit each plugin for marketplace review."); }}><ExternalLink size={15} /> Integration requirements</a></section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Private application storage</small><h2>Account-scoped records</h2><p>Meeting records and AI outputs are kept in the private database. Recording files use private object storage with non-identifying paths.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21} /></div><div><small>Live-room protection</small><h2>Signed participant sessions</h2><p>Invite links are high-entropy and each joined participant receives a separate secret session credential for meeting controls.</p></div><span className="secure-badge"><Check size={14} /> Active</span></section><section className="vx-panel settings-card"><div className="setting-icon"><Bot size={21} /></div><div><small>AI processing disclosure</small><h2>Self-hosted Ollama and Whisper</h2><p>Core meeting context and recordings are sent through your protected local AI gateway. The optional live translated-voice preview uses Gemini only when explicitly enabled.</p></div></section></div></div>;
+}
+
+function OrganisationSettings({ user, signOutPath }: { user: User; signOutPath: string | null }) {
+  const [organization, setOrganization] = useState<{id:string;name:string;type:string;description:string;officialEmail:string;website:string;contactName:string;status:string;publicCode:string}|null>(null);
+  const [loading,setLoading]=useState(true); const [error,setError]=useState(""); const [busy,setBusy]=useState(false); const [confirm,setConfirm]=useState(false);
+  useEffect(()=>{ let live=true; fetch("/api/passport").then(async response=>{const body=await response.json() as {organizations?:Array<{id:string;name:string;type:string;description:string;officialEmail:string;website:string;contactName:string;status:string;publicCode:string}>;error?:string};if(!response.ok)throw new Error(body.error??"Could not load organisation profile");if(live)setOrganization(body.organizations?.[0]??null);}).catch(cause=>{if(live)setError(cause instanceof Error?cause.message:"Could not load organisation profile");}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[]);
+  const close=async()=>{if(!organization)return;setBusy(true);setError("");try{const response=await fetch("/api/passport",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"close_organization",organizationId:organization.id})});const body=await response.json() as {error?:string};if(!response.ok)throw new Error(body.error??"Could not close organisation workspace");window.location.href=signOutPath??"/";}catch(cause){setError(cause instanceof Error?cause.message:"Could not close organisation workspace");setBusy(false);}};
+  return <div className="vx-page page-in"><section className="vx-page-title"><div><span className="eyebrow"><Building2 size={14}/> Organisation administration</span><h1>Organisation settings</h1><p>Manage your organisation profile, administrator account and workspace lifecycle.</p></div></section>
+    <div className="settings-grid">
+      <section className="vx-panel settings-card"><div className="setting-icon"><Building2 size={21}/></div><div><small>Organisation profile</small><h2>{loading?"Loading…":organization?.name??"Organisation not found"}</h2><p>{organization?.description||"No organisation description available."}</p><p>{organization?.type??""} {organization?.website? " · "+organization.website:""}</p></div>{organization?<span className="secure-badge">{organization.status==="active"?"Active":"Closed"}</span>:null}</section>
+      <section className="vx-panel settings-card"><div className="setting-icon"><Hash size={21}/></div><div><small>Public organisation ID</small><h2>{organization?.publicCode??"—"}</h2><p>Share this ID with people who want to request membership. It is not a personal Passport ID.</p></div>{organization?<button className="btn btn-glass compact" onClick={()=>void navigator.clipboard?.writeText(organization.publicCode)}><Copy size={15}/> Copy ID</button>:null}</section>
+      <section className="vx-panel settings-card"><div className="setting-icon"><UserRound size={21}/></div><div><small>Administrator account</small><h2>{user.displayName}</h2><p>{user.email}</p></div>{signOutPath?<a className="btn btn-glass" href={signOutPath}>Sign out</a>:null}</section>
+      <section className="vx-panel settings-card"><div className="setting-icon"><ShieldCheck size={21}/></div><div><small>Organisation access</small><h2>Membership and Passport records</h2><p>Closing this workspace disables its organisation memberships and stops new requests. Individual Passport identities and records are retained; they are not deleted with the organisation workspace.</p></div></section>
+      <section className="vx-panel settings-card danger-zone"><div className="setting-icon"><Trash2 size={21}/></div><div><small>Danger zone</small><h2>Delete organisation account</h2><p>Close this organisation workspace and deactivate all its organisation-specific member access. This action cannot be undone from the portal. Audit history and issued identity records are retained for integrity.</p>{error?<p className="form-error">{error}</p>:null}{confirm?<div className="org-delete-confirm"><strong>Are you sure you want to close {organization?.name}?</strong><p>Members will lose access to this organisation. Their VaartaX personal accounts and other organisation memberships remain untouched.</p><button className="btn org-danger-action" disabled={busy||!organization||organization.status!=="active"} onClick={()=>void close()}>{busy?"Closing…":"Confirm close organisation"}</button><button className="btn btn-glass" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button></div>:<button className="btn org-danger-action" disabled={loading||!organization||organization.status!=="active"} onClick={()=>setConfirm(true)}>Delete organisation account</button>}</div></section>
+    </div>
+  </div>;
 }
 
 function ProfileAvatar({ name, version = 0 }: { name: string; version?: number }) {

@@ -1,0 +1,77 @@
+name: Build and deploy VaartaX to Cloudflare
+
+on:
+  push:
+    branches:
+      - cloudflare-ai-migration
+      - main
+    paths:
+      - "VaartaX-Cloudflare-GitHub/**"
+      - ".github/workflows/deploy-vaartax.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vaartax-cloudflare-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: VaartaX-Cloudflare-GitHub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: VaartaX-Cloudflare-GitHub/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build and test
+        run: npm test
+      - name: Resolve Cloudflare account from token
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          env -u CLOUDFLARE_ACCOUNT_ID npx wrangler whoami --json > "$RUNNER_TEMP/wrangler-whoami.json"
+          ACCOUNT_ID="$(node --input-type=module -e '
+            import fs from "node:fs";
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const accounts = data.accounts ?? data.result?.accounts ?? [];
+            const ids = [...new Set(accounts.map((account) => account.id).filter((id) => /^[a-f0-9]{32}$/i.test(id ?? "")))];
+            if (ids.length !== 1) {
+              console.error(`Expected exactly one Cloudflare account accessible to this token; found ${ids.length}. Update the account-scoped token or account ID.`);
+              process.exit(1);
+            }
+            process.stdout.write(ids[0]);
+          ' "$RUNNER_TEMP/wrangler-whoami.json")"
+          echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID" >> "$GITHUB_ENV"
+          echo "Resolved Cloudflare account ID from the API token."
+
+      - name: Apply additive D1 migrations
+        run: npx wrangler d1 migrations apply DB --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      - name: Deploy VaartaX Worker
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      - name: Configure Gemini API key on Cloudflare Worker
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "GEMINI_API_KEY repository secret is missing."
+            exit 1
+          fi
+          printf '%s' "$GEMINI_API_KEY" | npx wrangler secret put GEMINI_API_KEY

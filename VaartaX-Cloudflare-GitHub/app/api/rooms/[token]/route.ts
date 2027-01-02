@@ -348,8 +348,12 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       }
       const rawContent = clean(payload.content, 2_000);
       if (!rawContent) return Response.json({ error: "Transcript text is required" }, { status: 400 });
-      // Store one clear English record regardless of the speaker's language.
-      const content = await translateTranscriptToEnglish(rawContent);
+      // A transcript is an evidence record, not an AI-generated summary.
+      // Never pass live speech through a generative model before persistence:
+      // it can paraphrase, hallucinate, or insert assistant-like wording.
+      // Keep the exact browser-recognized human speech here. Translation is
+      // displayed separately by the live-translation feature.
+      const content = rawContent;
       if (!content) return Response.json({ error: "No clear speech was detected" }, { status: 422 });
       const [segment] = await db.insert(transcriptSegments).values({
         id: crypto.randomUUID(), meetingId: meeting.id, participantId: participant.id, speakerName: participant.displayName, content,

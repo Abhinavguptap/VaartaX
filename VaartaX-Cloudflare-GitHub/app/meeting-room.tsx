@@ -38,7 +38,7 @@ type EntryMediaSetting = "participant" | "off" | "request_on";
 type EntryPolicy = { microphone: EntryMediaSetting; camera: EntryMediaSetting };
 type WhiteboardStroke = { id: string; color: string; width: number; points: Array<{ x: number; y: number }> };
 type RoomData = { meeting: Meeting; participants: Participant[]; waitingParticipants: Participant[]; admissionStatus: "pending" | "admitted" | "removed" | null; entryPolicy: EntryPolicy; transcript: Segment[]; tasks: RoomTask[]; decisions: RoomDecision[]; signals: Signal[]; liveChat: LiveMessage[]; whiteboard: { active: boolean; strokes: WhiteboardStroke[]; updatedByName: string | null }; canUseAi: boolean; canHost: boolean; outcomeManagerId: string | null; outcomeManagerRequired: boolean; canManageOutcomes: boolean; viewer: { displayName: string; email: string } | null; serverTime: string };
-type Tab = "transcript" | "decisions" | "chat" | "ai";
+type Tab = "transcript" | "tasks" | "decisions" | "chat" | "ai";
 type SpeechResultEvent = { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> };
 type SpeechErrorEvent = { error: string };
 type SpeechRecognitionLike = {
@@ -802,17 +802,16 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       });
       const body = await safeJson<{ createdTasks?: RoomTask[]; createdDecisions?: RoomDecision[]; processedCount?: number; error?: string; code?: string }>(response);
       if (!response.ok) {
-        autoProcessedCount.current = Math.max(autoProcessedCount.current, targetCount);
         if (body.code === "AI_NOT_CONFIGURED") {
           setAiAutomation("needs-key");
-          setNotice("AI automation is ready and will start when the local Ollama gateway is connected.");
+          setNotice("AI task and decision extraction is not configured. Check the Cloudflare Workers AI binding.");
           return;
         }
         if (body.code === "AI_RATE_LIMITED") {
           // Back off briefly when the self-hosted gateway is at capacity.
           aiCooldownUntil.current = Date.now() + 45_000;
           setAiAutomation("idle");
-          setNotice("The local AI gateway is busy; task and decision detection will retry automatically in about a minute.");
+          setNotice("Cloudflare Workers AI is busy; task and decision detection will retry automatically in about a minute.");
           return;
         }
         throw new Error(body.error ?? "AI automation failed");
@@ -831,9 +830,11 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
         setNotice(`AI captured ${newTasks.length} task${newTasks.length === 1 ? "" : "s"} and ${newDecisions.length} decision${newDecisions.length === 1 ? "" : "s"}${emailed ? `; ${emailed} task email${emailed === 1 ? "" : "s"} sent` : ""}.`);
       }
     } catch (cause) {
-      autoProcessedCount.current = Math.max(autoProcessedCount.current, targetCount);
+      // Keep the transcript batch pending. The polling loop will retry it;
+      // only a successful server response may advance autoProcessedCount.
+      aiCooldownUntil.current = Date.now() + 8_000;
       setAiAutomation("idle");
-      setNotice(cause instanceof Error ? cause.message : "AI automation will retry after the next transcript update.");
+      setNotice(cause instanceof Error ? `Outcome extraction failed; retrying: ${cause.message}` : "Outcome extraction failed; retrying automatically.");
     } finally {
       autoRunning.current = false;
       if (autoScheduledCount.current > autoProcessedCount.current) {
@@ -844,11 +845,12 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
 
   const scheduleAiAutomation = (nextRoom: RoomData) => {
     const segmentCount = nextRoom.transcript.length;
-    if (!nextRoom.canUseAi || segmentCount === 0 || segmentCount <= autoScheduledCount.current) return;
-    autoScheduledCount.current = segmentCount;
+    if (!nextRoom.canHost || !nextRoom.canUseAi || segmentCount === 0) return;
+    if (segmentCount <= autoScheduledCount.current && segmentCount <= autoProcessedCount.current) return;
+    autoScheduledCount.current = Math.max(autoScheduledCount.current, segmentCount);
     if (autoTimer.current) window.clearTimeout(autoTimer.current);
     // Batch nearby lines so normal speech does not create simultaneous,
-    // CPU-heavy Ollama requests through the tunnel.
+    // Avoid overlapping Cloudflare Workers AI extraction requests.
     autoTimer.current = window.setTimeout(() => void runAiAutomation(), 2_500);
   };
 
@@ -1601,8 +1603,9 @@ export default function MeetingRoom({ token, signedInViewer }: { token: string; 
       </section>
       {livePanelOpen ? (
         <aside className="live-panel">
-          <nav>{(["transcript", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
+          <nav>{(["transcript", "tasks", "decisions", "chat", "ai"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "transcript" ? <Volume2 size={17} /> : item === "tasks" ? <CheckSquare2 size={17} /> : item === "decisions" ? <Gavel size={17} /> : item === "chat" ? <MessageCircle size={17} /> : <Bot size={17} />}<span>{item}</span>{item === "tasks" && room.tasks.length ? <i>{room.tasks.length}</i> : null}{item === "decisions" && room.decisions.length ? <i>{room.decisions.length}</i> : null}{item === "chat" && room.liveChat.length ? <i>{room.liveChat.length}</i> : null}</button>)}</nav>
           {tab === "transcript" ? <TranscriptPanel transcript={room.transcript} interim={interim} listening={listening} automation={aiAutomation} search={transcriptSearch} setSearch={setTranscriptSearch} /> : null}
+          {tab === "tasks" ? <TaskPanel tasks={room.tasks} canCreate={room.canManageOutcomes} onCreate={async (payload) => { const result = await post<{ task: RoomTask }>({ action: "task", participantId: participantId.current, ...payload }); setRoom((current) => current ? { ...current, tasks: [...current.tasks, result.task] } : current); setNotice("Task created successfully"); }} /> : null}
           {tab === "decisions" ? <DecisionPanel decisions={room.decisions} canCreate={room.canManageOutcomes} onCreate={async (payload) => { const result = await post<{ decision: RoomDecision }>({ action: "decision", participantId: participantId.current, sourceTimestamp: elapsed(), ...payload }); setRoom((current) => current ? { ...current, decisions: [...current.decisions, result.decision] } : current); setNotice("Decision recorded"); }} /> : null}
           {tab === "chat" ? <LiveChatPanel messages={room.liveChat} currentParticipantId={currentParticipantId} value={chatMessage} setValue={setChatMessage} onSend={sendChat} onSendContent={sendChatContent} /> : null}
           {tab === "ai" ? <AiPanel enabled={room.canUseAi} endpoint={`${endpoint}/ai`} /> : null}
@@ -1740,10 +1743,10 @@ function TranscriptPanel({ transcript, interim, listening, automation, search, s
 ) : null}</div></section>;
 }
 
-function TaskPanel({ tasks, onCreate }: { tasks: RoomTask[]; onCreate: (payload: Record<string, string>) => Promise<void> }) {
+function TaskPanel({ tasks, canCreate, onCreate }: { tasks: RoomTask[]; canCreate: boolean; onCreate: (payload: Record<string, string>) => Promise<void> }) {
   const [title, setTitle] = useState(""); const [assignee, setAssignee] = useState(""); const [assigneeEmail, setAssigneeEmail] = useState(""); const [deadline, setDeadline] = useState(""); const [saving, setSaving] = useState(false); const [error, setError] = useState("");
   const submit = async (event: FormEvent) => { event.preventDefault(); setSaving(true); setError(""); try { await onCreate({ title, assignee, assigneeEmail, deadline }); setTitle(""); setAssignee(""); setAssigneeEmail(""); setDeadline(""); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create task"); } finally { setSaving(false); } };
-  return <section className="panel-content"><header><div><h2>Live tasks</h2><p>AI creates and emails clear commitments automatically</p></div></header><form className="live-form" onSubmit={submit}><label>Action item<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs to happen?" required /></label><div className="split-fields"><label>Assignee<input value={assignee} onChange={(event) => setAssignee(event.target.value)} placeholder="Real name" required /></label><label>Deadline<input value={deadline} onChange={(event) => setDeadline(event.target.value)} placeholder="Friday, 5 PM" /></label></div><label>Assignee email <small>optional</small><input type="email" value={assigneeEmail} onChange={(event) => setAssigneeEmail(event.target.value)} placeholder="name@company.com" /></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create task{assigneeEmail ? " & send email" : ""}</button></form><div className="live-list">{tasks.length ? tasks.map((task) => <article key={task.id}><span className="live-check"><CheckSquare2 size={16} /></span><div><strong>{task.title}{task.createdByName === "VaartaX AI" ? <em className="ai-created"><Sparkles size={10} /> AI created</em> : null}</strong><p>{task.assignee}{task.deadline ? ` · ${task.deadline}` : ""}</p><small className={`email-state ${task.emailStatus}`}>{task.emailStatus === "sent" ? "Email sent automatically" : task.assigneeEmail ? "Email waiting for provider setup" : "Saved; no verified assignee email"}</small></div></article>) : <EmptyLive icon={CheckSquare2} title="No live tasks" text="AI will add explicit commitments automatically, or you can create one manually." />}</div></section>;
+  return <section className="panel-content"><header><div><h2>Live tasks</h2><p>Review AI suggestions and manage accountable action items</p></div></header>{canCreate ? <form className="live-form" onSubmit={submit}><label>Action item<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs to happen?" required /></label><div className="split-fields"><label>Assignee<input value={assignee} onChange={(event) => setAssignee(event.target.value)} placeholder="Real name" required /></label><label>Deadline<input value={deadline} onChange={(event) => setDeadline(event.target.value)} placeholder="Friday, 5 PM" /></label></div><label>Assignee email <small>optional</small><input type="email" value={assigneeEmail} onChange={(event) => setAssigneeEmail(event.target.value)} placeholder="name@company.com" /></label>{error ? <p className="form-error">{error}</p> : null}<button className="btn btn-primary full" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create task{assigneeEmail ? " & send email" : ""}</button></form> : <div className="outcome-manager-readonly"><Award size={16} /><span><strong>Task creation is restricted</strong><small>The host can appoint you as Outcome Manager.</small></span></div>}<div className="live-list">{tasks.length ? tasks.map((task) => <article key={task.id}><span className="live-check"><CheckSquare2 size={16} /></span><div><strong>{task.title}{task.createdByName === "VaartaX AI" ? <em className="ai-created"><Sparkles size={10} /> AI created</em> : null}</strong><p>{task.assignee}{task.deadline ? ` · ${task.deadline}` : ""}</p><small className={`email-state ${task.emailStatus}`}>{task.emailStatus === "sent" ? "Email sent automatically" : task.assigneeEmail ? "Email waiting for provider setup" : "Saved; no verified assignee email"}</small></div></article>) : <EmptyLive icon={CheckSquare2} title="No live tasks" text="AI will add explicit commitments automatically, or you can create one manually." />}</div></section>;
 }
 
 function DecisionPanel({ decisions, canCreate, onCreate }: { decisions: RoomDecision[]; canCreate: boolean; onCreate: (payload: Record<string, string>) => Promise<void> }) {
@@ -1753,9 +1756,113 @@ function DecisionPanel({ decisions, canCreate, onCreate }: { decisions: RoomDeci
 }
 
 function AiPanel({ enabled, endpoint }: { enabled: boolean; endpoint: string }) {
-  const [question, setQuestion] = useState(""); const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]); const [loading, setLoading] = useState(false); const [error, setError] = useState("");
-  const ask = async (event: FormEvent) => { event.preventDefault(); if (!question.trim() || !enabled) return; const value = question; setQuestion(""); setMessages((current) => [...current, { role: "user", text: value }]); setLoading(true); setError(""); try { const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: value }) }); const body = await safeJson<{ answer?: string; error?: string }>(response); if (!response.ok) throw new Error(body.error ?? "Chatbot unavailable"); setMessages((current) => [...current, { role: "assistant", text: body.answer ?? "" }]); } catch (cause) { setError(cause instanceof Error ? cause.message : "Chatbot unavailable"); } finally { setLoading(false); } };
-  return <section className="panel-content ai-panel"><header><div><h2>Meeting chatbot</h2><p>Answers grounded in this live record</p></div><span className="ai-badge"><Sparkles size={13} /> AI</span></header>{!enabled ? <EmptyLive icon={ShieldCheck} title="Owner access only" text="Sign in as the meeting owner to use AI. Guests can still contribute transcripts, tasks, and decisions." /> : <><div className="chat-feed">{messages.length ? messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><span>{message.role === "assistant" ? <Bot size={15} /> : <UserRound size={15} />}</span><p>{message.text}</p></article>) : <div className="ai-welcome"><span><Bot size={25} /></span><h3>Ask about this meeting</h3><p>Try “What decisions have we made?” or “Who owns the open tasks?”</p></div>}{loading ? <article className="assistant"><span><Bot size={15} /></span><p><LoaderCircle className="spin" size={15} /> Reading the meeting record…</p></article> : null}</div>{error ? <p className="form-error ai-error">{error}</p> : null}<form className="live-composer" onSubmit={ask}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask the meeting chatbot…" /><button disabled={loading} aria-label="Ask AI"><Send size={17} /></button></form></>}</section>;
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]);
+  const [loading, setLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [documents, setDocuments] = useState<Array<{id:string;fileName:string;status:string}>>([]);
+  const [uploading, setUploading] = useState(false);
+  const [documentError, setDocumentError] = useState("");
+  const [documentNotice, setDocumentNotice] = useState("");
+
+  const loadDocuments = async () => {
+    const response = await fetch("/api/company-brain/documents", { cache: "no-store" });
+    const body = await safeJson<{documents?: Array<{id:string;fileName:string;status:string}>;error?:string}>(response);
+    if (!response.ok) throw new Error(body.error ?? "Could not load Company Brain documents");
+    setDocuments(body.documents ?? []);
+  };
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled) { setHistoryLoading(false); return; }
+    void (async () => {
+      try {
+        await loadDocuments();
+        const response = await fetch(endpoint, { cache: "no-store" });
+        const body = await safeJson<{ messages?: Array<{ role: string; content: string }> ; error?: string }>(response);
+        if (!response.ok) throw new Error(body.error ?? "Could not load private copilot history");
+        if (active) setMessages((body.messages ?? []).filter((item) => item.role === "user" || item.role === "assistant").map((item) => ({ role: item.role as "user" | "assistant", text: item.content })));
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : "Could not load copilot history");
+      } finally { if (active) setHistoryLoading(false); }
+    })();
+    return () => { active = false; };
+  }, [enabled, endpoint]);
+
+  const uploadDocument = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const file = (form.elements.namedItem("companyDocument") as HTMLInputElement | null)?.files?.[0];
+    if (!file) return;
+    setUploading(true); setDocumentError(""); setDocumentNotice("");
+    try {
+      const data = new FormData(); data.append("file", file);
+      const response = await fetch("/api/company-brain/documents", { method: "POST", body: data });
+      const body = await safeJson<{document?:{fileName:string};error?:string}>(response);
+      if (!response.ok) throw new Error(body.error ?? "Could not upload document");
+      await loadDocuments();
+      form.reset();
+      setDocumentNotice("Document indexed successfully. You can now ask the copilot about it.");
+    } catch (cause) {
+      setDocumentError(cause instanceof Error ? cause.message : "Document upload failed");
+    } finally { setUploading(false); }
+  };
+
+  const deleteDocument = async (id: string) => {
+    setDocumentError(""); setDocumentNotice("");
+    try {
+      const response = await fetch("/api/company-brain/documents?id=" + encodeURIComponent(id), { method: "DELETE" });
+      const body = await safeJson<{error?:string}>(response);
+      if (!response.ok) throw new Error(body.error ?? "Could not remove document");
+      setDocuments((current) => current.filter((item) => item.id !== id));
+      setDocumentNotice("Document removed from Company Brain.");
+    } catch (cause) {
+      setDocumentError(cause instanceof Error ? cause.message : "Document removal failed");
+    }
+  };
+
+  const ask = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!question.trim() || !enabled || loading) return;
+    const value = question.trim();
+    setQuestion("");
+    setMessages((current) => [...current, { role: "user", text: value }]);
+    setLoading(true); setError("");
+    try {
+      const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: value }) });
+      const body = await safeJson<{ answer?: string; error?: string }>(response);
+      if (!response.ok) throw new Error(body.error ?? "Copilot unavailable");
+      setMessages((current) => [...current, { role: "assistant", text: body.answer ?? "I could not generate an answer." }]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Copilot unavailable");
+    } finally { setLoading(false); }
+  };
+
+  return <section className="panel-content ai-panel">
+    <header><div><h2>Private meeting copilot</h2><p>Personal answers grounded in meeting activity and your company knowledge</p></div><span className="ai-badge"><Sparkles size={13} /> AI</span></header>
+    {!enabled ? <EmptyLive icon={ShieldCheck} title="Sign in to use your private copilot" text="Your copilot conversation is private to your signed-in account. Other participants cannot see your questions or answers." /> : <>
+      <div className="chat-feed">
+        {historyLoading ? <article className="assistant"><span><Bot size={15} /></span><p><LoaderCircle className="spin" size={15} /> Loading your private history…</p></article> : null}
+        {messages.length ? messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><span>{message.role === "assistant" ? <Bot size={15} /> : <UserRound size={15} />}</span><p>{message.text}</p></article>) : !historyLoading ? <div className="ai-welcome"><span><Bot size={25} /></span><h3>Your meeting copilot</h3><p>Ask what was decided, what you own, or what your company documents say about a topic.</p></div> : null}
+        {loading ? <article className="assistant"><span><Bot size={15} /></span><p><LoaderCircle className="spin" size={15} /> Checking the meeting record and Company Brain…</p></article> : null}
+      </div>
+      {error ? <p className="form-error ai-error">{error}</p> : null}
+      <form className="live-composer" onSubmit={ask}><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask your private copilot…" maxLength={800} /><button disabled={loading || !question.trim()} aria-label="Ask copilot"><Send size={17} /></button></form>
+      <section className="company-brain-connect">
+        <header><div><h3>Company Brain</h3><p>Add documents the copilot can search. No external account connection is needed.</p></div></header>
+        <form className="live-form" onSubmit={uploadDocument}>
+          <label>Upload a knowledge file<input name="companyDocument" type="file" accept=".txt,.md,.markdown,.csv,.json,text/plain,text/markdown,text/csv,application/json" required /></label>
+          <small>TXT, Markdown, CSV or JSON · maximum 8 MB. PDF and Word extraction are not enabled yet.</small>
+          <button className="btn btn-primary full" disabled={uploading}>{uploading ? <LoaderCircle className="spin" size={16}/> : <Plus size={16}/>} Add to Company Brain</button>
+        </form>
+        {documentError ? <p className="form-error">{documentError}</p> : null}
+        {documentNotice ? <p className="ai-privacy-note">{documentNotice}</p> : null}
+        <div className="live-list">{documents.length ? documents.map((document) => <article key={document.id}><span className="live-check"><CheckSquare2 size={16}/></span><div><strong>{document.fileName}</strong><small>Indexed for your copilot</small></div><button className="vx-icon" type="button" onClick={() => void deleteDocument(document.id)} aria-label="Remove document"><Trash2 size={15}/></button></article>) : <EmptyLive icon={Bot} title="No company sources yet" text="Upload a supported file here, then ask the copilot about its contents."/>}</div>
+      </section>
+      <p className="ai-privacy-note">Private to your account · Your company sources are not shared with other organisations.</p>
+    </>}
+  </section>;
 }
 
 function LiveChatPanel({ messages, currentParticipantId, value, setValue, onSend, onSendContent }: { messages: LiveMessage[]; currentParticipantId: string; value: string; setValue: (value: string) => void; onSend: (event: FormEvent) => void; onSendContent: (content: string) => Promise<void> }) {

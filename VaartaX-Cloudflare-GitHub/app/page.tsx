@@ -21,7 +21,7 @@ export default async function Home() {
 
   return (
     <VaartaXApp
-      user={{ email: user.email, displayName: user.displayName }}
+      user={{ email: user.email, displayName: user.displayName, accountType: signedInUser?.accountType ?? "individual" }}
       signOutPath={signedInUser ? "/api/auth/logout" : null}
     />
   );

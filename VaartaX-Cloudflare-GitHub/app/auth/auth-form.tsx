@@ -5,12 +5,18 @@ import { ArrowRight, KeyRound, LoaderCircle, LockKeyhole, Mail, ShieldCheck, Use
 
 type Mode = "login" | "signup";
 type Step = "details" | "forgot" | "recovery" | "reset" | "legacy-code" | "success";
+type AccountType = "individual" | "organisation";
 
 export default function AuthForm({ initialMode }: { initialMode: Mode }) {
   const [mode, setMode] = useState<Mode>(initialMode);
   const [step, setStep] = useState<Step>("details");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [accountType, setAccountType] = useState<AccountType>("individual");
+  const [organizationName, setOrganizationName] = useState("");
+  const [organizationCategory, setOrganizationCategory] = useState("employer");
+  const [organizationDescription, setOrganizationDescription] = useState("");
+  const [organizationWebsite, setOrganizationWebsite] = useState("");
   const [password, setPassword] = useState("");
   const [recoveryCode, setRecoveryCode] = useState("");
   const [emailCode, setEmailCode] = useState("");
@@ -36,7 +42,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
     finally { setLoading(false); }
   }
 
-  const register = (event: FormEvent) => submit(event, "/api/auth/register", { email, displayName, password }, data => {
+  const register = (event: FormEvent) => submit(event, "/api/auth/register", { email, displayName, password, accountType, organizationName, organizationCategory, organizationDescription, organizationWebsite }, data => {
     setNewRecoveryCode(data.recoveryCode ?? ""); setStep("success");
   });
   const login = (event: FormEvent) => submit(event, "/api/auth/login", { email, password }, () => window.location.assign("/"));
@@ -64,17 +70,30 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
         <small className="auth-privacy">Do not share this code. A new code replaces the previous one after a password reset.</small>
       </> : <>
         <h1>{step === "forgot" || step === "recovery" ? "Recover your account" : step === "reset" ? "Choose a new password" : mode === "signup" ? "Create your account" : "Welcome back"}</h1>
-        <p>{step === "details" ? (mode === "signup" ? "Create your VaartaX workspace with a secure password." : "Log in to your meeting workspace.") : step === "forgot" || step === "recovery" ? "Enter your registered email and the recovery code you saved." : "Choose a strong password you have not used before."}</p>
+        <p>{step === "details" ? (mode === "signup" ? "Choose an individual or organisation account to get the right VaartaX portal." : "Log in to your meeting workspace.") : step === "forgot" || step === "recovery" ? "Enter your registered email and the recovery code you saved." : "Choose a strong password you have not used before."}</p>
         {step === "details" ? <>
           <div className="auth-tabs" aria-label="Account mode">
             <button className={mode === "login" ? "active" : ""} onClick={() => switchMode("login")}>Existing user</button>
             <button className={mode === "signup" ? "active" : ""} onClick={() => switchMode("signup")}>New account</button>
           </div>
           <form className="auth-form" onSubmit={mode === "signup" ? register : login}>
-            {mode === "signup" && <label><span><UserRound size={16}/> Your name</span><input value={displayName} onChange={e=>setDisplayName(e.target.value)} autoComplete="name" maxLength={80} required placeholder="Your name"/></label>}
+            {mode === "signup" && <>
+              <div className="auth-account-type"><span>What type of account are you creating?</span><div>
+                <button type="button" className={accountType === "individual" ? "active" : ""} onClick={() => setAccountType("individual")}><UserRound size={16}/> Individual</button>
+                <button type="button" className={accountType === "organisation" ? "active" : ""} onClick={() => setAccountType("organisation")}><ShieldCheck size={16}/> Organisation</button>
+              </div></div>
+              <label><span><UserRound size={16}/> {accountType === "organisation" ? "Administrator name" : "Your name"}</span><input value={displayName} onChange={e=>setDisplayName(e.target.value)} autoComplete="name" maxLength={80} required placeholder="Your name"/></label>
+              {accountType === "organisation" && <>
+                <label><span><ShieldCheck size={16}/> Organisation name</span><input value={organizationName} onChange={e=>setOrganizationName(e.target.value)} maxLength={160} required placeholder="Registered or commonly used name"/></label>
+                <label><span><ShieldCheck size={16}/> Organisation type</span><select value={organizationCategory} onChange={e=>setOrganizationCategory(e.target.value)}><option value="employer">Company / Employer</option><option value="education">Educational institution</option><option value="ngo">NGO / Non-profit</option><option value="professional">Professional association</option></select></label>
+                <label><span>What does your organisation do?</span><textarea value={organizationDescription} onChange={e=>setOrganizationDescription(e.target.value)} maxLength={1200} required placeholder="Briefly describe your organisation and its activities"/></label>
+                <label><span>Organisation website (optional)</span><input type="url" value={organizationWebsite} onChange={e=>setOrganizationWebsite(e.target.value)} placeholder="https://example.org"/></label>
+              </>}
+            </>}
             <label><span><Mail size={16}/> Email address</span><input type="email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="email" required placeholder="you@company.com"/></label>
             <label><span><LockKeyhole size={16}/> Password</span><input type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete={mode === "signup" ? "new-password" : "current-password"} minLength={12} maxLength={128} required placeholder="At least 12 characters"/></label>
             {error && <p className="form-error">{error}</p>}
+            {mode === "signup" && error.toLowerCase().includes("account already exists") ? <div className="auth-existing-account"><span>This email is already registered. Sign in to your existing account instead.</span><button type="button" onClick={() => switchMode("login")}>Go to login</button></div> : null}
             <button className="btn btn-primary full" disabled={loading}>{loading ? <><LoaderCircle className="spin" size={17}/> Please wait…</> : <>{mode === "signup" ? "Create account" : "Log in"} <ArrowRight size={17}/></>}</button>
           </form>
           {mode === "login" && <><button type="button" className="auth-text-button" onClick={()=>{setStep("forgot");setError("");}}>Forgot password?</button><button type="button" className="auth-text-button" onClick={()=>{setStep("legacy-code");setError("");}}>Log in with email verification (existing accounts)</button></>}

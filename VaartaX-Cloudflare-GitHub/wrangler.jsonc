@@ -2,10 +2,11 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "vaartax",
   "main": "./worker/index.ts",
-  "compatibility_date": "2026-07-16",
+  "compatibility_date": "2026-12-30",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "keep_vars": true,
+  "ai": { "binding": "AI" },
   "d1_databases": [
     {
       "binding": "DB",
@@ -20,11 +21,7 @@
     }
   ],
   "vars": {
-    "OLLAMA_MODEL": "qwen2.5:3b",
-    "WHISPER_MODEL": "small",
     "GEMINI_MODEL": "gemini-3.5-flash"
   },
-  "observability": {
-    "enabled": true
-  }
+  "observability": { "enabled": true }
 }
