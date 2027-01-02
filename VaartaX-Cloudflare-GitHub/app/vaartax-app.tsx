@@ -110,7 +110,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <aside className={`vx-sidebar ${mobileNav ? "is-open" : ""}`}>
         <div className="vx-side-head"><VaartaXBrand priority /><button className="vx-icon mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={19} /></button></div>
         <nav className="vx-nav" aria-label="Workspace navigation">
-          {nav.filter(({ label }) => user.accountType === "organisation" ? ["Brain", "Passport", "People", "Settings"].includes(label) : label !== "People").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
+          {nav.filter(({ label }) => user.accountType === "organisation" ? ["Passport", "People", "Settings"].includes(label) : label !== "People").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
         </nav>
         <div className="vx-profile">
           <ProfileAvatar key={profileVersion} name={data.actor.displayName} version={profileVersion} />
