@@ -12,7 +12,7 @@ export async function POST(request: Request) {
     const displayName = clean(body.displayName, 80);
     const mode = body.mode === "signup" ? "signup" : body.mode === "login" ? "login" : null;
 
-    if (!mode || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    if (!mode || !/^[^\s@]+@[^\s@]+\\.[^\s@]+$/.test(email)) {
       return Response.json({ error: "Enter a valid email address" }, { status: 400 });
     }
     if (mode === "signup" && displayName.length < 2) {
@@ -60,7 +60,7 @@ export async function POST(request: Request) {
 }
 
 function clean(value: string | undefined, max: number) {
-  return value?.trim().replace(/\\s+/g, " ").slice(0, max) ?? "";
+  return value?.trim().replace(/\s+/g, " ").slice(0, max) ?? "";
 }
 
 function makeCode() {
