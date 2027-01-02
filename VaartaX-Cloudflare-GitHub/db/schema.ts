@@ -334,6 +334,8 @@ export const passportRequests = sqliteTable("passport_requests", {
   status: text("status").notNull().default("pending"),
   reviewedByEmail: text("reviewed_by_email"),
   reviewedAt: text("reviewed_at"),
+  invitationTokenHash: text("invitation_token_hash"),
+  invitationExpiresAt: text("invitation_expires_at"),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
   index("passport_requests_org_status_idx").on(table.organizationId, table.status, table.createdAt),
