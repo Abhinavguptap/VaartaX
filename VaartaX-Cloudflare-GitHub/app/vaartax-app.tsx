@@ -537,9 +537,7 @@ function BrainView({ user }: { user: User }) {
       const headers:Record<string,string>={};
       if(!doc.isAdmin){
         if(!doc.assignedDeviceId)throw new Error("Your organisation has not assigned a download device.");
-        const token=window.localStorage.getItem("vaartax-device:"+doc.assignedDeviceId)??"";
-        if(!token)throw new Error("This browser is not the organisation-enrolled device for this download.");
-        headers["x-vaartax-device-id"]=token;
+        Object.assign(headers,await signManagedDeviceRequest(doc.assignedDeviceId,doc.id));
       }
       const response=await fetch("/api/company-brain?id="+encodeURIComponent(doc.id)+"&action=download",{method:"DELETE",headers});
       if(!response.ok){const body=await response.json() as {error?:string};throw new Error(body.error??"Download denied");}
@@ -805,13 +803,14 @@ function PeopleView({ user }: { user: User }) {
     if(!brainMember||deviceName.trim().length<2){setBrainError("Enter a clear device name.");return;}
     setBrainBusy(true);setBrainError("");setTokenNotice("");
     try{
+      const keyPair=await createManagedDeviceKey();
       const response=await fetch("/api/company-brain/devices",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
-        organizationId:selectedOrg,userEmail:brainMember.email,deviceName
+        organizationId:selectedOrg,userEmail:brainMember.email,deviceName,publicKeyJwk:keyPair.publicKeyJwk
       })});
-      const body=await response.json() as {device?:BrainDevice;enrollmentToken?:string;error?:string};
-      if(!response.ok||!body.device||!body.enrollmentToken)throw new Error(body.error??"Device enrollment failed");
-      window.localStorage.setItem("vaartax-device:"+body.device.id,body.enrollmentToken);
-      setDeviceName("");setTokenNotice("This browser is now enrolled for "+brainMember.displayName+". The token was stored on this device. Use your organisation IT process to provision it on another managed device.");
+      const body=await response.json() as {device?:BrainDevice;error?:string};
+      if(!response.ok||!body.device)throw new Error(body.error??"Device enrollment failed");
+      await storeManagedDevicePrivateKey(body.device.id,keyPair.privateKey);
+      setDeviceName("");setTokenNotice("This browser profile is now enrolled for "+brainMember.displayName+". Its non-exportable device key is stored locally; only this enrolled browser can sign download requests.");
       await openBrainAccess(brainMember);
     }catch(cause){setBrainError(cause instanceof Error?cause.message:"Device enrollment failed");}
     finally{setBrainBusy(false);}
@@ -822,7 +821,6 @@ function PeopleView({ user }: { user: User }) {
       const response=await fetch("/api/company-brain/devices",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({deviceId:device.id,status:"revoked"})});
       const body=await response.json() as {error?:string};
       if(!response.ok)throw new Error(body.error??"Could not revoke device");
-      window.localStorage.removeItem("vaartax-device:"+device.id);
       if(brainMember)await openBrainAccess(brainMember);
     }catch(cause){setBrainError(cause instanceof Error?cause.message:"Could not revoke device");}
     finally{setBrainBusy(false);}
