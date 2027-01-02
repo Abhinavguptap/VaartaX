@@ -17,20 +17,31 @@ const ALLOWED_TYPES = new Set([
 export async function GET() {
   try {
     const actor = await requireActor();
-    const rows = await getDb().select({
-      id: companyBrainDocuments.id,
-      fileName: companyBrainDocuments.fileName,
-      contentType: companyBrainDocuments.contentType,
-      status: companyBrainDocuments.status,
-      createdAt: companyBrainDocuments.createdAt,
-    }).from(companyBrainDocuments)
-      .where(eq(companyBrainDocuments.ownerEmail, actor.email))
-      .orderBy(desc(companyBrainDocuments.createdAt))
-      .limit(100);
-    return Response.json({ documents: rows });
-  } catch (error) {
-    return routeError(error);
-  }
+    const db = getDb();
+    const orgRows = await db.select({ id: passportOrganizationMembers.organizationId })
+      .from(passportOrganizationMembers)
+      .where(and(eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active")));
+    const orgIds = orgRows.map(row => row.id);
+    const baseSelect = {
+      id: companyBrainDocuments.id, ownerEmail: companyBrainDocuments.ownerEmail,
+      organizationId: companyBrainDocuments.organizationId, visibility: companyBrainDocuments.visibility,
+      downloadEnabled: companyBrainDocuments.downloadEnabled, deviceBindingMode: companyBrainDocuments.deviceBindingMode,
+      fileName: companyBrainDocuments.fileName, contentType: companyBrainDocuments.contentType,
+      status: companyBrainDocuments.status, createdAt: companyBrainDocuments.createdAt,
+    };
+    const own = await db.select(baseSelect).from(companyBrainDocuments)
+      .where(eq(companyBrainDocuments.ownerEmail, actor.email)).orderBy(desc(companyBrainDocuments.createdAt)).limit(100);
+    const org = orgIds.length ? await db.select(baseSelect).from(companyBrainDocuments)
+      .where(and(inArray(companyBrainDocuments.organizationId, orgIds), eq(companyBrainDocuments.visibility, "workspace")))
+      .orderBy(desc(companyBrainDocuments.createdAt)).limit(300) : [];
+    const grants = await db.select({ documentId: companyBrainDocumentUsers.documentId })
+      .from(companyBrainDocumentUsers).where(eq(companyBrainDocumentUsers.userEmail, actor.email));
+    const grantIds = grants.map(row => row.documentId);
+    const selected = grantIds.length ? await db.select(baseSelect).from(companyBrainDocuments)
+      .where(inArray(companyBrainDocuments.id, grantIds)).limit(200) : [];
+    const unique = new Map([...own, ...org, ...selected].map(row => [row.id, row]));
+    return Response.json({ documents: [...unique.values()].map(({ ownerEmail, ...row }) => ({ ...row, isOwner: ownerEmail === actor.email })) });
+  } catch (error) { return routeError(error); }
 }
 
 export async function POST(request: Request) {
