@@ -421,6 +421,57 @@ type PassportMember = { id:string; organizationId:string; email:string; organiza
 type PassportPayload = { members: PassportMember[]; passport: null | { id: string; passportCode: string; displayName: string; email: string; createdAt: string }; organizations: PassportOrganization[]; records: PassportRecord[]; certifications: PassportCertification[]; requests: PassportRequest[]; myRequests: PassportRequest[] };
 
 
+async function openManagedDeviceKeyStore() {
+  return await new Promise<IDBDatabase>((resolve,reject)=>{
+    const request=indexedDB.open("vaartax-managed-device-keys",1);
+    request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains("keys"))request.result.createObjectStore("keys",{keyPath:"deviceId"});};
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error??new Error("Could not open device key storage"));
+  });
+}
+
+async function createManagedDeviceKey() {
+  const pair=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+  const publicKeyJwk=await crypto.subtle.exportKey("jwk",pair.publicKey);
+  const privateJwk=await crypto.subtle.exportKey("jwk",pair.privateKey);
+  const privateKey=await crypto.subtle.importKey("jwk",privateJwk,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
+  return {publicKeyJwk,privateKey};
+}
+
+async function storeManagedDevicePrivateKey(deviceId:string,privateKey:CryptoKey) {
+  const db=await openManagedDeviceKeyStore();
+  await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction("keys","readwrite");
+    tx.objectStore("keys").put({deviceId,privateKey});
+    tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error??new Error("Could not save device key"));
+  });
+  db.close();
+}
+
+async function signManagedDeviceRequest(deviceId:string,documentId:string) {
+  const db=await openManagedDeviceKeyStore();
+  const record=await new Promise<{privateKey:CryptoKey}|undefined>((resolve,reject)=>{
+    const tx=db.transaction("keys","readonly");
+    const request=tx.objectStore("keys").get(deviceId);
+    request.onsuccess=()=>resolve(request.result as {privateKey:CryptoKey}|undefined);
+    request.onerror=()=>reject(request.error??new Error("Could not read device key"));
+  });
+  db.close();
+  if(!record?.privateKey)throw new Error("This browser is not enrolled by your organisation for this download.");
+  const timestamp=Date.now().toString();
+  const nonce=crypto.randomUUID();
+  const payload=deviceId+"\\n"+documentId+"\\n"+timestamp+"\\n"+nonce;
+  const signature=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},record.privateKey,new TextEncoder().encode(payload)));
+  let binary="";for(const byte of signature)binary+=String.fromCharCode(byte);
+  const signatureBase64=btoa(binary).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/g,"");
+  return {
+    "x-vaartax-device-id":deviceId,
+    "x-vaartax-device-timestamp":timestamp,
+    "x-vaartax-device-nonce":nonce,
+    "x-vaartax-device-signature":signatureBase64,
+  };
+}
+
 function BrainView({ user }: { user: User }) {
   type Doc = { id:string; fileName:string; contentType:string; status:string; createdAt:string; organizationId:string|null; visibility:string; isOwner:boolean; isAdmin:boolean; canDownload:boolean; assignedDeviceId:string|null };
   const [docs,setDocs]=useState<Doc[]>([]);
