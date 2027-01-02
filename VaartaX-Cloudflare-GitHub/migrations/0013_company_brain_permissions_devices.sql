@@ -1,0 +1,16 @@
+ALTER TABLE company_brain_documents ADD COLUMN organization_id TEXT;
+ALTER TABLE company_brain_documents ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
+ALTER TABLE company_brain_documents ADD COLUMN download_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE company_brain_documents ADD COLUMN device_binding_mode TEXT NOT NULL DEFAULT 'none';
+CREATE INDEX IF NOT EXISTS company_brain_org_visibility_idx ON company_brain_documents(organization_id, visibility, created_at);
+CREATE TABLE IF NOT EXISTS company_brain_document_users (id TEXT PRIMARY KEY NOT NULL, document_id TEXT NOT NULL, user_email TEXT NOT NULL, granted_by_email TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX IF NOT EXISTS brain_document_user_unique_idx ON company_brain_document_users(document_id, user_email);
+CREATE INDEX IF NOT EXISTS brain_document_user_email_idx ON company_brain_document_users(user_email, document_id);
+CREATE TABLE IF NOT EXISTS company_brain_document_meetings (id TEXT PRIMARY KEY NOT NULL, document_id TEXT NOT NULL, meeting_id TEXT NOT NULL, granted_by_email TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX IF NOT EXISTS brain_document_meeting_unique_idx ON company_brain_document_meetings(document_id, meeting_id);
+CREATE INDEX IF NOT EXISTS brain_document_meeting_meeting_idx ON company_brain_document_meetings(meeting_id, document_id);
+CREATE TABLE IF NOT EXISTS company_brain_devices (id TEXT PRIMARY KEY NOT NULL, organization_id TEXT NOT NULL, device_name TEXT NOT NULL, device_id_hash TEXT NOT NULL, public_key TEXT NOT NULL DEFAULT '', enrolled_by_email TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', last_seen_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX IF NOT EXISTS brain_device_org_hash_unique_idx ON company_brain_devices(organization_id, device_id_hash);
+CREATE INDEX IF NOT EXISTS brain_device_org_status_idx ON company_brain_devices(organization_id, status);
+CREATE TABLE IF NOT EXISTS company_brain_audit_events (id TEXT PRIMARY KEY NOT NULL, organization_id TEXT, document_id TEXT, actor_email TEXT NOT NULL, action TEXT NOT NULL, device_id TEXT, details TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS brain_audit_org_created_idx ON company_brain_audit_events(organization_id, created_at);
