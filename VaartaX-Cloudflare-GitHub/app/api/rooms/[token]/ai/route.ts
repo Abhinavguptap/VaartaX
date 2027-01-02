@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { companyBrainChunks, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, passportOrganizationMembers, decisions, meetingChat, meetingInvites, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
@@ -60,6 +60,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
       eq(passportOrganizationMembers.email, actor.email),
       eq(passportOrganizationMembers.status, "active"),
     ));
+    const activeOrgIds = orgMemberships.map(row => row.organizationId);
     const adminOrgIds = orgMemberships.filter(row => ["admin", "issuer"].includes(row.role)).map(row => row.organizationId);
     const selectedDocs = await db.select({ documentId: companyBrainDocumentUsers.documentId })
       .from(companyBrainDocumentUsers).where(and(
@@ -67,10 +68,14 @@ export async function POST(request: Request, context: { params: Promise<{ token:
         eq(companyBrainDocumentUsers.canView, true),
       ));
     const selectedDocIds = selectedDocs.map(row => row.documentId);
+    const ownerConditions = [
+      and(eq(companyBrainDocuments.ownerEmail, actor.email), isNull(companyBrainDocuments.organizationId)),
+      ...(activeOrgIds.length ? [and(eq(companyBrainDocuments.ownerEmail, actor.email), inArray(companyBrainDocuments.organizationId, activeOrgIds))] : []),
+    ];
     const docConditions = [
-      eq(companyBrainDocuments.ownerEmail, actor.email),
+      ...ownerConditions,
       ...(adminOrgIds.length ? [inArray(companyBrainDocuments.organizationId, adminOrgIds)] : []),
-      ...(selectedDocIds.length ? [inArray(companyBrainDocuments.id, selectedDocIds)] : []),
+      ...(selectedDocIds.length ? [and(inArray(companyBrainDocuments.id, selectedDocIds), or(isNull(companyBrainDocuments.organizationId), inArray(companyBrainDocuments.organizationId, activeOrgIds.length ? activeOrgIds : ["__no_active_org__"])))] : []),
     ];
     const authorisedDocs = await db.select({ id: companyBrainDocuments.id })
       .from(companyBrainDocuments).where(or(...docConditions)).limit(500);
