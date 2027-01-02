@@ -6,7 +6,6 @@ import {
 } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { routeError } from "@/lib/route-response";
-import { authSessions } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
 
@@ -169,9 +168,7 @@ export async function POST(request: Request) {
       const [member] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.id, memberId), eq(passportOrganizationMembers.organizationId, organizationId))).limit(1);
       if (!member || member.role === "admin") return Response.json({ error: "This member cannot be changed here." }, { status: 404 });
       await db.update(passportOrganizationMembers).set({ status, endedAt: status === "inactive" ? now : null }).where(eq(passportOrganizationMembers.id, memberId));
-      if (status === "inactive") {
-        await db.update(authSessions).set({ expiresAt: now }).where(eq(authSessions.email, member.email));
-      }
+      // Organisation access is revoked through active-membership checks; other workspaces remain available.
       const [passportRow] = await db.select({ id: passports.id }).from(passports).where(eq(passports.email, member.email)).limit(1);
       if (passportRow) await db.update(passportOrganizationLinks).set({ status }).where(and(eq(passportOrganizationLinks.organizationId, organizationId), eq(passportOrganizationLinks.passportId, passportRow.id)));
       await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), organizationId, actorEmail: actor.email, action: status === "active" ? "organisation_member_reactivated" : "organisation_member_deactivated", targetId: memberId, details: JSON.stringify({ memberEmail: member.email }), createdAt: now });
