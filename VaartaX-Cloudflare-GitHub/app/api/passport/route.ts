@@ -148,7 +148,7 @@ export async function POST(request: Request) {
       if (!link) return Response.json({ error: "This person is not an approved member of your organisation. Ask them to submit a membership request using your organisation ID." }, { status: 403 });
       const [records] = await Promise.all([db.select().from(passportRecords).where(and(eq(passportRecords.passportId, passport.id), eq(passportRecords.organizationId, organizationId))).orderBy(desc(passportRecords.createdAt))]);
       await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId: passport.id, organizationId, actorEmail: actor.email, action: "organisation_viewed_member_passport", details: "{}", createdAt: now });
-      return Response.json({ passport: { passportCode: passport.passportCode, displayName: passport.displayName, email: passport.email, createdAt: passport.createdAt }, records });
+      return Response.json({ passport: { id: passport.id, passportCode: passport.passportCode, displayName: passport.displayName, email: passport.email, createdAt: passport.createdAt }, records });
     }
 
     if (action === "add_organisation_record") {
