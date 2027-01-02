@@ -310,11 +310,30 @@ export const passportOrganizations = sqliteTable("passport_organizations", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   type: text("type").notNull(),
+  publicCode: text("public_code").notNull(),
   createdByEmail: text("created_by_email").notNull(),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
   index("passport_org_creator_idx").on(table.createdByEmail, table.createdAt),
+  uniqueIndex("passport_org_public_code_idx").on(table.publicCode),
+]);
+
+export const passportRequests = sqliteTable("passport_requests", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  requesterEmail: text("requester_email").notNull(),
+  requesterName: text("requester_name").notNull(),
+  existingPassportId: text("existing_passport_id"),
+  message: text("message").notNull().default(""),
+  status: text("status").notNull().default("pending"),
+  reviewedByEmail: text("reviewed_by_email"),
+  reviewedAt: text("reviewed_at"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("passport_requests_org_status_idx").on(table.organizationId, table.status, table.createdAt),
+  index("passport_requests_requester_idx").on(table.requesterEmail, table.createdAt),
+  uniqueIndex("passport_requests_pending_unique_idx").on(table.organizationId, table.requesterEmail, table.status),
 ]);
 
 export const passportOrganizationMembers = sqliteTable("passport_organization_members", {
