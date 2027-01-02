@@ -136,13 +136,40 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const actor = await requireActor();
-    const id = new URL(request.url).searchParams.get("id")?.trim();
+    const url = new URL(request.url);
+    const id = url.searchParams.get("id")?.trim();
+    const action = url.searchParams.get("action") ?? "delete";
     if (!id) return Response.json({ error: "Document id is required" }, { status: 400 });
     const db = getDb();
-    const [document] = await db.select().from(companyBrainDocuments)
-      .where(and(eq(companyBrainDocuments.id, id), eq(companyBrainDocuments.ownerEmail, actor.email)))
-      .limit(1);
+    const [document] = await db.select().from(companyBrainDocuments).where(eq(companyBrainDocuments.id, id)).limit(1);
     if (!document) return Response.json({ error: "Document not found" }, { status: 404 });
+    const organizations = await db.select({ id: passportOrganizationMembers.organizationId, role: passportOrganizationMembers.role })
+      .from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active")));
+    const orgMembership = organizations.find(row => row.id === document.organizationId);
+    const isAdmin = Boolean(orgMembership && ["admin", "issuer"].includes(orgMembership.role));
+    const [userGrant] = await db.select({ id: companyBrainDocumentUsers.id }).from(companyBrainDocumentUsers)
+      .where(and(eq(companyBrainDocumentUsers.documentId, id), eq(companyBrainDocumentUsers.userEmail, actor.email))).limit(1);
+    const [meetingGrant] = await db.select({ id: companyBrainDocumentMeetings.id }).from(companyBrainDocumentMeetings)
+      .where(eq(companyBrainDocumentMeetings.documentId, id)).limit(1);
+    const canAccess = document.ownerEmail === actor.email || (document.visibility === "workspace" && Boolean(orgMembership)) || Boolean(userGrant);
+    if (action === "download") {
+      if (!canAccess || !document.downloadEnabled) return Response.json({ error: "Download is not enabled for this account." }, { status: 403 });
+      const fingerprint = request.headers.get("x-vaartax-device-id") ?? "";
+      if (document.deviceBindingMode === "managed") {
+        if (!fingerprint) return Response.json({ error: "This document can only be downloaded on an enrolled organisation device." }, { status: 403 });
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fingerprint));
+        const deviceIdHash = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("");
+        const [device] = await db.select().from(companyBrainDevices).where(and(eq(companyBrainDevices.organizationId, document.organizationId ?? ""), eq(companyBrainDevices.deviceIdHash, deviceIdHash), eq(companyBrainDevices.status, "active"))).limit(1);
+        if (!device) return Response.json({ error: "This device is not enrolled or has been revoked by your organisation." }, { status: 403 });
+        await db.update(companyBrainDevices).set({ lastSeenAt: new Date().toISOString() }).where(eq(companyBrainDevices.id, device.id));
+      }
+      const { BUCKET } = getRuntimeEnv();
+      const object = await BUCKET?.get(document.objectKey);
+      if (!object) return Response.json({ error: "Document file not found." }, { status: 404 });
+      await db.insert(companyBrainAuditEvents).values({ id: crypto.randomUUID(), organizationId: document.organizationId, documentId: id, actorEmail: actor.email, action: "document_downloaded", details: JSON.stringify({ deviceBound: document.deviceBindingMode === "managed" }), createdAt: new Date().toISOString() });
+      return new Response(object.body, { headers: { "content-type": document.contentType, "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(document.fileName), "cache-control": "private, no-store" } });
+    }
+    if (!canAccess || (document.ownerEmail !== actor.email && !isAdmin)) return Response.json({ error: "Only the owner or organisation administrator can delete this document." }, { status: 403 });
     const { BUCKET } = getRuntimeEnv();
     if (BUCKET) await BUCKET.delete(document.objectKey);
     await db.delete(companyBrainChunks).where(and(eq(companyBrainChunks.documentId, id), eq(companyBrainChunks.ownerEmail, actor.email)));
