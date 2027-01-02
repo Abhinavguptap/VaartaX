@@ -141,11 +141,17 @@ export async function POST(request: Request) {
           id: crypto.randomUUID(), passportId, organizationId: membership.organizationId, relationshipType: "member",
           status: "active", linkedByEmail: actor.email, createdAt: now,
         });
+        else await db.update(passportOrganizationLinks).set({ status: "active" }).where(eq(passportOrganizationLinks.id, existingLink.id));
         const [existingMember] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, membership.organizationId), eq(passportOrganizationMembers.email, joinRequest.requesterEmail))).limit(1);
+        const organisationMemberId = "VTX-MEM-" + Array.from(crypto.getRandomValues(new Uint8Array(5)), (value) => value.toString(16).padStart(2, "0")).join("").toUpperCase();
         if (!existingMember) await db.insert(passportOrganizationMembers).values({
           id: crypto.randomUUID(), organizationId: membership.organizationId, email: joinRequest.requesterEmail,
-          role: "member", status: "active", createdAt: now,
+          role: "member", status: "active", organizationUsername: organisationMemberId, endedAt: null, createdAt: now,
         });
+        else await db.update(passportOrganizationMembers).set({
+          status: "active", endedAt: null,
+          organizationUsername: existingMember.organizationUsername || organisationMemberId,
+        }).where(eq(passportOrganizationMembers.id, existingMember.id));
         await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId, organizationId: membership.organizationId, actorEmail: actor.email, action: "passport_request_approved_and_identity_issued_or_linked", targetId: requestId, details: "{}", createdAt: now });
       }
       await db.update(passportRequests).set({ status: decision === "approve" ? "approved" : "rejected", reviewedByEmail: actor.email, reviewedAt: now }).where(eq(passportRequests.id, requestId));
