@@ -687,3 +687,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 @media(max-width:760px) { .passport-org-create { grid-template-columns:1fr; }.passport-request-list article { align-items:flex-start; flex-direction:column; }.passport-request-actions { width:100%; }.passport-org-code { align-items:flex-start; flex-direction:column; }.passport-lookup-form { flex-direction:column; }.passport-mode-switch { width:100%; }.passport-mode-switch button { flex:1; justify-content:center; padding:10px 8px; } }
 
 .passport-access-label { padding:6px 8px; border-radius:7px; color:#bfaaff; background:rgba(156,124,255,.12); font-size:8px; }
+
+
+/* Account-type selection follows the VaartaX dark glass visual system. */
+.auth-account-type { display:grid; gap:9px; padding:13px; border:1px solid rgba(190,168,255,.17); border-radius:14px; background:linear-gradient(135deg,rgba(117,83,190,.13),rgba(23,16,39,.48)); }
+.auth-account-type > span { color:#b9afc9; font-size:11px; font-weight:650; letter-spacing:.01em; }
+.auth-account-type > div { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.auth-account-type button { min-height:43px; display:flex; align-items:center; justify-content:center; gap:8px; padding:0 10px; border:1px solid rgba(192,174,224,.18); border-radius:11px; color:#bdb3cd; background:rgba(8,5,17,.58); cursor:pointer; font:600 12px/1 inherit; transition:background .18s,border-color .18s,color .18s,box-shadow .18s; }
+.auth-account-type button:hover { border-color:rgba(193,161,255,.48); background:rgba(139,104,211,.14); color:#fff; }
+.auth-account-type button.active { border-color:rgba(195,163,255,.7); color:#fff; background:linear-gradient(120deg,rgba(133,97,215,.34),rgba(184,117,204,.2)); box-shadow:0 0 0 2px rgba(160,123,240,.12),inset 0 1px rgba(255,255,255,.08); }
+.auth-account-type button.active svg { color:#d9c5ff; }
+.auth-form select,.auth-form textarea { width:100%; min-height:46px; border:1px solid var(--line); border-radius:12px; padding:11px 13px; color:#eee8fa; background:rgba(5,3,12,.62); color-scheme:dark; font:inherit; }
+.auth-form textarea { min-height:82px; resize:vertical; line-height:1.5; }
+.auth-form select:focus,.auth-form textarea:focus,.auth-form input:focus { outline:none; border-color:rgba(190,155,255,.72); box-shadow:0 0 0 3px rgba(148,111,225,.13); }
+.auth-form select option { color:#eee8fa; background:#171126; }
+.auth-existing-account { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 12px; border:1px solid rgba(235,177,117,.24); border-radius:12px; background:rgba(160,101,49,.1); color:#e6c6a4; font-size:11px; line-height:1.5; }
+.auth-existing-account button { flex:0 0 auto; border:0; color:#e5d5ff; background:transparent; cursor:pointer; font:650 11px/1.3 inherit; text-decoration:underline; text-underline-offset:3px; }
