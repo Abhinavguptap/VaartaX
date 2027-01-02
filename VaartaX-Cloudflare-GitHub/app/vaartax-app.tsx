@@ -9,7 +9,7 @@ import {
   Clock3, Copy, Gavel, LayoutDashboard, Link2, LoaderCircle, LogOut, Menu, Plus, Radio,
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
   ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink, Play, ListChecks, Send,
-  Pencil, AlertTriangle, Building2, GraduationCap, Award, BriefcaseBusiness, Trash2,
+  Pencil, AlertTriangle, Building2, GraduationCap, Award, BriefcaseBusiness, Trash2, Users, Search,
 } from "lucide-react";
 
 type View = "Overview" | "Meetings" | "Tasks" | "Brain" | "Passport" | "Settings";
@@ -484,7 +484,7 @@ function PassportView({ user }: { user: User }) {
     setBusy(true); setError(""); setLookup(null);
     try {
       const response = await fetch("/api/passport", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "lookup_passport", organizationId: selectedOrg, passportCode: lookupCode }) });
-      const body = await response.json() as { error?: string; passport?: { passportCode: string; displayName: string; email: string; createdAt: string }; records?: PassportRecord[] };
+      const body = await response.json() as { error?: string; passport?: { id: string; passportCode: string; displayName: string; email: string; createdAt: string }; records?: PassportRecord[] };
       if (!response.ok || !body.passport) throw new Error(body.error ?? "Member not found");
       setLookup({ passport: body.passport, records: body.records ?? [] });
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Lookup failed"); }
@@ -493,7 +493,7 @@ function PassportView({ user }: { user: User }) {
   const addRecord = async (event: FormEvent) => {
     event.preventDefault();
     if (!lookup || !selectedOrg) return;
-    const result = await post({ action: "add_organisation_record", organizationId: selectedOrg, passportId: data.passport?.id ?? "", recordType, title: recordTitle, description: recordDescription });
+    const result = await post({ action: "add_organisation_record", organizationId: selectedOrg, passportId: lookup.passport.id, recordType, title: recordTitle, description: recordDescription });
     if (result) { setRecordTitle(""); setRecordDescription(""); await lookupMember({ preventDefault: () => {} } as FormEvent); }
   };
   const saveCertification = async (event: FormEvent) => {
