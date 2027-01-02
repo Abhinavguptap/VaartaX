@@ -289,7 +289,23 @@ async function extractDocumentText(file: File, contentType: string, extension: s
 
 async function inflateBytes(bytes: Uint8Array, format: string) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format as CompressionFormat));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const part = await reader.read();
+    if (part.done) break;
+    total += part.value.byteLength;
+    if (total > 5 * 1024 * 1024) {
+      await reader.cancel();
+      throw new Error("Document extraction limit exceeded");
+    }
+    chunks.push(part.value);
+  }
+  const output = new Uint8Array(total);
+  let cursor = 0;
+  for (const chunk of chunks) { output.set(chunk, cursor); cursor += chunk.byteLength; }
+  return output;
 }
 
 async function extractOfficeZip(buffer: ArrayBuffer, extension: string) {
