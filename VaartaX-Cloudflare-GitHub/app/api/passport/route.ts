@@ -1,27 +1,47 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   passportAuditEvents, passportCertifications, passportOrganizationLinks,
-  passportOrganizationMembers, passportOrganizations, passportRecords, passports,
+  passportOrganizationMembers, passportOrganizations, passportRecords, passportRequests, passports,
 } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { routeError } from "@/lib/route-response";
 
 export const dynamic = "force-dynamic";
 
+async function getOrganisationMemberships(db: ReturnType<typeof getDb>, email: string) {
+  return db.select({
+    id: passportOrganizations.id, name: passportOrganizations.name, type: passportOrganizations.type,
+    publicCode: passportOrganizations.publicCode, role: passportOrganizationMembers.role,
+    status: passportOrganizationMembers.status,
+  }).from(passportOrganizationMembers)
+    .innerJoin(passportOrganizations, eq(passportOrganizationMembers.organizationId, passportOrganizations.id))
+    .where(and(eq(passportOrganizationMembers.email, email), eq(passportOrganizationMembers.status, "active")))
+    .orderBy(desc(passportOrganizations.createdAt));
+}
+
 export async function GET() {
   try {
     const actor = await requireActor();
     const db = getDb();
     const [passport] = await db.select().from(passports).where(eq(passports.email, actor.email)).limit(1);
-    const organizations = await db.select({
-      id: passportOrganizations.id, name: passportOrganizations.name, type: passportOrganizations.type,
-      role: passportOrganizationMembers.role, status: passportOrganizationMembers.status,
-    }).from(passportOrganizationMembers)
-      .innerJoin(passportOrganizations, eq(passportOrganizationMembers.organizationId, passportOrganizations.id))
-      .where(eq(passportOrganizationMembers.email, actor.email))
-      .orderBy(desc(passportOrganizations.createdAt));
-    if (!passport) return Response.json({ passport: null, organizations, records: [], certifications: [] });
+    const organizations = await getOrganisationMemberships(db, actor.email);
+    const organisationIds = organizations.map((org) => org.id);
+    const [requests, myRequests] = await Promise.all([
+      organisationIds.length ? db.select({
+        id: passportRequests.id, organizationId: passportRequests.organizationId,
+        requesterEmail: passportRequests.requesterEmail, requesterName: passportRequests.requesterName,
+        existingPassportId: passportRequests.existingPassportId, message: passportRequests.message,
+        status: passportRequests.status, createdAt: passportRequests.createdAt,
+      }).from(passportRequests).where(inArray(passportRequests.organizationId, organisationIds)).orderBy(desc(passportRequests.createdAt)) : Promise.resolve([]),
+      db.select({
+        id: passportRequests.id, organizationId: passportRequests.organizationId,
+        organizationName: passportOrganizations.name, organizationCode: passportOrganizations.publicCode,
+        status: passportRequests.status, message: passportRequests.message, createdAt: passportRequests.createdAt,
+      }).from(passportRequests).innerJoin(passportOrganizations, eq(passportRequests.organizationId, passportOrganizations.id))
+        .where(eq(passportRequests.requesterEmail, actor.email)).orderBy(desc(passportRequests.createdAt)),
+    ]);
+    if (!passport) return Response.json({ passport: null, organizations, records: [], certifications: [], requests, myRequests });
     const [records, certifications] = await Promise.all([
       db.select({
         id: passportRecords.id, organizationId: passportRecords.organizationId, organizationName: passportOrganizations.name,
@@ -33,7 +53,7 @@ export async function GET() {
         .where(eq(passportRecords.passportId, passport.id)).orderBy(desc(passportRecords.createdAt)),
       db.select().from(passportCertifications).where(eq(passportCertifications.passportId, passport.id)).orderBy(desc(passportCertifications.createdAt)),
     ]);
-    return Response.json({ passport, organizations, records, certifications });
+    return Response.json({ passport, organizations, records, certifications, requests, myRequests });
   } catch (error) { return routeError(error); }
 }
 
@@ -48,38 +68,87 @@ export async function POST(request: Request) {
     if (action === "create_organization") {
       const name = String(body.name ?? "").trim().slice(0, 160);
       const type = String(body.type ?? "");
-      if (name.length < 2 || !["employer", "education", "professional"].includes(type)) {
+      if (name.length < 2 || !["employer", "education", "ngo", "professional"].includes(type)) {
         return Response.json({ error: "Enter an organisation name and select its type." }, { status: 400 });
       }
       const id = crypto.randomUUID();
-      await db.insert(passportOrganizations).values({ id, name, type, createdByEmail: actor.email, createdAt: now, updatedAt: now });
+      const publicCode = "VTX-ORG-" + Array.from(crypto.getRandomValues(new Uint8Array(5)), (v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+      await db.insert(passportOrganizations).values({ id, name, type, publicCode, createdByEmail: actor.email, createdAt: now, updatedAt: now });
       await db.insert(passportOrganizationMembers).values({ id: crypto.randomUUID(), organizationId: id, email: actor.email, role: "admin", status: "active", createdAt: now });
       await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), organizationId: id, actorEmail: actor.email, action: "organisation_workspace_created", details: JSON.stringify({ name, type }), createdAt: now });
-      return Response.json({ organization: { id, name, type, role: "admin", status: "active" } }, { status: 201 });
+      return Response.json({ organization: { id, name, type, publicCode, role: "admin", status: "active" } }, { status: 201 });
     }
 
-    if (action === "create_passport") {
+    if (action === "request_passport") {
+      const publicCode = String(body.organizationCode ?? "").trim().toUpperCase();
+      const message = String(body.message ?? "").trim().slice(0, 500);
+      if (!publicCode) return Response.json({ error: "Enter the organisation's Passport organisation ID." }, { status: 400 });
+      const [organization] = await db.select().from(passportOrganizations).where(eq(passportOrganizations.publicCode, publicCode)).limit(1);
+      if (!organization) return Response.json({ error: "No organisation was found with that ID." }, { status: 404 });
+      const [membership] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, organization.id), eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active"))).limit(1);
+      if (membership) return Response.json({ error: "You are already associated with this organisation." }, { status: 409 });
+      const [pending] = await db.select().from(passportRequests).where(and(eq(passportRequests.organizationId, organization.id), eq(passportRequests.requesterEmail, actor.email), eq(passportRequests.status, "pending"))).limit(1);
+      if (pending) return Response.json({ error: "Your request is already pending with this organisation." }, { status: 409 });
+      const [existingPassport] = await db.select().from(passports).where(eq(passports.email, actor.email)).limit(1);
+      const id = crypto.randomUUID();
+      await db.insert(passportRequests).values({
+        id, organizationId: organization.id, requesterEmail: actor.email, requesterName: actor.displayName,
+        existingPassportId: existingPassport?.id ?? null, message, status: "pending", createdAt: now,
+      });
+      await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId: existingPassport?.id ?? null, organizationId: organization.id, actorEmail: actor.email, action: "passport_membership_requested", targetId: id, details: "{}", createdAt: now });
+      return Response.json({ requestId: id, status: "pending", organizationName: organization.name }, { status: 201 });
+    }
+
+    if (action === "review_request") {
+      const requestId = String(body.requestId ?? "");
+      const decision = String(body.decision ?? "");
+      if (!["approve", "reject"].includes(decision)) return Response.json({ error: "Choose approve or reject." }, { status: 400 });
+      const [membership] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, String(body.organizationId ?? "")), eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active"))).limit(1);
+      if (!membership || !["admin", "issuer"].includes(membership.role)) return Response.json({ error: "Only an organisation administrator or authorised issuer can review requests." }, { status: 403 });
+      const [joinRequest] = await db.select().from(passportRequests).where(and(eq(passportRequests.id, requestId), eq(passportRequests.organizationId, membership.organizationId), eq(passportRequests.status, "pending"))).limit(1);
+      if (!joinRequest) return Response.json({ error: "Pending request not found." }, { status: 404 });
+      let passportId = joinRequest.existingPassportId;
+      if (decision === "approve") {
+        if (!passportId) {
+          const [existing] = await db.select().from(passports).where(eq(passports.email, joinRequest.requesterEmail)).limit(1);
+          passportId = existing?.id ?? null;
+          if (!passportId) {
+            passportId = crypto.randomUUID();
+            const passportCode = "VTX-" + Array.from(crypto.getRandomValues(new Uint8Array(6)), (v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+            await db.insert(passports).values({
+              id: passportId, passportCode, email: joinRequest.requesterEmail, displayName: joinRequest.requesterName,
+              createdByOrganizationId: membership.organizationId, createdByEmail: actor.email, createdAt: now, updatedAt: now,
+            });
+          }
+        }
+        const [existingLink] = await db.select().from(passportOrganizationLinks).where(and(eq(passportOrganizationLinks.passportId, passportId), eq(passportOrganizationLinks.organizationId, membership.organizationId))).limit(1);
+        if (!existingLink) await db.insert(passportOrganizationLinks).values({
+          id: crypto.randomUUID(), passportId, organizationId: membership.organizationId, relationshipType: "member",
+          status: "active", linkedByEmail: actor.email, createdAt: now,
+        });
+        const [existingMember] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, membership.organizationId), eq(passportOrganizationMembers.email, joinRequest.requesterEmail))).limit(1);
+        if (!existingMember) await db.insert(passportOrganizationMembers).values({
+          id: crypto.randomUUID(), organizationId: membership.organizationId, email: joinRequest.requesterEmail,
+          role: "member", status: "active", createdAt: now,
+        });
+        await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId, organizationId: membership.organizationId, actorEmail: actor.email, action: "passport_request_approved_and_identity_issued_or_linked", targetId: requestId, details: "{}", createdAt: now });
+      }
+      await db.update(passportRequests).set({ status: decision === "approve" ? "approved" : "rejected", reviewedByEmail: actor.email, reviewedAt: now }).where(eq(passportRequests.id, requestId));
+      return Response.json({ status: decision === "approve" ? "approved" : "rejected", passportId });
+    }
+
+    if (action === "lookup_passport") {
+      const passportCode = String(body.passportCode ?? "").trim().toUpperCase();
       const organizationId = String(body.organizationId ?? "");
-      const [membership] = await db.select().from(passportOrganizationMembers).where(and(
-        eq(passportOrganizationMembers.organizationId, organizationId),
-        eq(passportOrganizationMembers.email, actor.email),
-        eq(passportOrganizationMembers.status, "active"),
-      )).limit(1);
-      if (!membership || membership.role !== "admin") return Response.json({ error: "Only an organisation administrator can create a Passport ID." }, { status: 403 });
-      const [existing] = await db.select().from(passports).where(eq(passports.email, actor.email)).limit(1);
-      if (existing) return Response.json({ error: "A Passport already exists for this account. It cannot be duplicated." }, { status: 409 });
-      const passportId = crypto.randomUUID();
-      const passportCode = "VTX-" + Array.from(crypto.getRandomValues(new Uint8Array(6)), (v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
-      await db.insert(passports).values({
-        id: passportId, passportCode, email: actor.email, displayName: actor.displayName,
-        createdByOrganizationId: organizationId, createdByEmail: actor.email, createdAt: now, updatedAt: now,
-      });
-      await db.insert(passportOrganizationLinks).values({
-        id: crypto.randomUUID(), passportId, organizationId, relationshipType: "issuer", status: "active",
-        linkedByEmail: actor.email, createdAt: now,
-      });
-      await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId, organizationId, actorEmail: actor.email, action: "passport_created_by_organisation", details: "{}", createdAt: now });
-      return Response.json({ passport: { id: passportId, passportCode, email: actor.email, displayName: actor.displayName, createdByOrganizationId: organizationId, createdByEmail: actor.email, createdAt: now, updatedAt: now } }, { status: 201 });
+      const [membership] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, organizationId), eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active"))).limit(1);
+      if (!membership || !["admin", "issuer"].includes(membership.role)) return Response.json({ error: "Organisation access required." }, { status: 403 });
+      const [passport] = await db.select().from(passports).where(eq(passports.passportCode, passportCode)).limit(1);
+      if (!passport) return Response.json({ error: "No Passport was found with that ID." }, { status: 404 });
+      const [link] = await db.select().from(passportOrganizationLinks).where(and(eq(passportOrganizationLinks.passportId, passport.id), eq(passportOrganizationLinks.organizationId, organizationId), eq(passportOrganizationLinks.status, "active"))).limit(1);
+      if (!link) return Response.json({ error: "This person is not an approved member of your organisation. Ask them to submit a membership request using your organisation ID." }, { status: 403 });
+      const [records] = await Promise.all([db.select().from(passportRecords).where(and(eq(passportRecords.passportId, passport.id), eq(passportRecords.organizationId, organizationId))).orderBy(desc(passportRecords.createdAt))]);
+      await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId: passport.id, organizationId, actorEmail: actor.email, action: "organisation_viewed_member_passport", details: "{}", createdAt: now });
+      return Response.json({ passport: { passportCode: passport.passportCode, displayName: passport.displayName, email: passport.email, createdAt: passport.createdAt }, records });
     }
 
     if (action === "add_organisation_record") {
@@ -90,10 +159,8 @@ export async function POST(request: Request) {
       const description = String(body.description ?? "").trim().slice(0, 2000);
       if (!["employment", "education", "membership"].includes(recordType) || title.length < 2) return Response.json({ error: "Choose a valid record type and enter a title." }, { status: 400 });
       const [membership] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, organizationId), eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active"))).limit(1);
-      const [passport] = await db.select().from(passports).where(eq(passports.id, passportId)).limit(1);
-      if (!membership || !passport) return Response.json({ error: "Organisation membership or Passport not found." }, { status: 404 });
-      const [link] = await db.select().from(passportOrganizationLinks).where(and(eq(passportOrganizationLinks.passportId, passportId), eq(passportOrganizationLinks.organizationId, organizationId))).limit(1);
-      if (!link) return Response.json({ error: "This Passport has not been linked to your organisation." }, { status: 403 });
+      const [link] = await db.select().from(passportOrganizationLinks).where(and(eq(passportOrganizationLinks.passportId, passportId), eq(passportOrganizationLinks.organizationId, organizationId), eq(passportOrganizationLinks.status, "active"))).limit(1);
+      if (!membership || !["admin", "issuer"].includes(membership.role) || !link) return Response.json({ error: "Only an authorised organisation issuer can add records to an approved member." }, { status: 403 });
       const id = crypto.randomUUID();
       await db.insert(passportRecords).values({
         id, passportId, organizationId, recordType, title, description,
@@ -107,7 +174,7 @@ export async function POST(request: Request) {
 
     if (action === "add_certification") {
       const [passport] = await db.select().from(passports).where(eq(passports.email, actor.email)).limit(1);
-      if (!passport) return Response.json({ error: "An organisation must create your Passport ID before you can add certifications." }, { status: 409 });
+      if (!passport) return Response.json({ error: "An organisation must approve your Passport request before you can add certifications." }, { status: 409 });
       const name = String(body.name ?? "").trim().slice(0, 180);
       if (name.length < 2) return Response.json({ error: "Enter a certification name." }, { status: 400 });
       const id = crypto.randomUUID();
