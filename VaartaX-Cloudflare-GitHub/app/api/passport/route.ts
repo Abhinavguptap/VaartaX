@@ -48,8 +48,10 @@ export async function GET() {
       email: passportOrganizationMembers.email, organizationUsername: passportOrganizationMembers.organizationUsername,
       memberStatus: passportOrganizationMembers.status, joinedAt: passportOrganizationMembers.createdAt,
       passportId: passports.id, passportCode: passports.passportCode, displayName: passports.displayName,
+      employmentStartDate: passportRecords.startDate, employmentEndDate: passportRecords.endDate,
     }).from(passportOrganizationMembers).leftJoin(passports, eq(passportOrganizationMembers.email, passports.email))
-      .where(inArray(passportOrganizationMembers.organizationId, organisationIds)).orderBy(desc(passportOrganizationMembers.createdAt)) : [];
+      .leftJoin(passportRecords, and(eq(passportRecords.passportId, passports.id), eq(passportRecords.organizationId, passportOrganizationMembers.organizationId), eq(passportRecords.recordType, "employment")))
+      .where(inArray(passportOrganizationMembers.organizationId, organisationIds)).orderBy(desc(passportRecords.createdAt), desc(passportOrganizationMembers.createdAt)) : [];
     if (!passport) return Response.json({ passport: null, organizations, members, records: [], certifications: [], requests, myRequests });
     const [records, certifications] = await Promise.all([
       db.select({
