@@ -110,7 +110,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <aside className={`vx-sidebar ${mobileNav ? "is-open" : ""}`}>
         <div className="vx-side-head"><VaartaXBrand priority /><button className="vx-icon mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={19} /></button></div>
         <nav className="vx-nav" aria-label="Workspace navigation">
-          {nav.filter(({ label }) => user.accountType !== "organisation" || label === "Passport" || label === "People" || label === "Settings").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
+          {nav.filter(({ label }) => user.accountType === "organisation" ? ["Brain", "Passport", "People", "Settings"].includes(label) : label !== "People").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
         </nav>
         <div className="vx-profile">
           <ProfileAvatar key={profileVersion} name={data.actor.displayName} version={profileVersion} />
@@ -422,21 +422,17 @@ type PassportPayload = { members: PassportMember[]; passport: null | { id: strin
 
 
 function BrainView({ user }: { user: User }) {
-  type Doc = {id:string;fileName:string;contentType:string;status:string;createdAt:string;organizationId:string|null;visibility:string;downloadEnabled:boolean;deviceBindingMode:string;isOwner?:boolean};
-  type Device = {id:string;organizationId:string;deviceName:string;status:string;lastSeenAt:string|null};
+  type Doc = { id:string; fileName:string; contentType:string; status:string; createdAt:string; organizationId:string|null; visibility:string; isOwner:boolean; isAdmin:boolean; canDownload:boolean; assignedDeviceId:string|null };
   const [docs,setDocs]=useState<Doc[]>([]);
   const [orgs,setOrgs]=useState<PassportPayload["organizations"]>([]);
+  const [members,setMembers]=useState<PassportMember[]>([]);
   const [orgId,setOrgId]=useState("");
-  const [visibility,setVisibility]=useState("private");
-  const [allowDownload,setAllowDownload]=useState(false);
-  const [deviceMode,setDeviceMode]=useState("none");
-  const [emails,setEmails]=useState("");
-  const [meetingsText,setMeetingsText]=useState("");
+  const [visibility,setVisibility]=useState<"private"|"selected_people">("private");
+  const [selectedEmails,setSelectedEmails]=useState<string[]>([]);
+  const [peopleSearch,setPeopleSearch]=useState("");
   const [file,setFile]=useState<File|null>(null);
+  const [linkUrl,setLinkUrl]=useState("");
   const [query,setQuery]=useState("");
-  const [devices,setDevices]=useState<Device[]>([]);
-  const [deviceName,setDeviceName]=useState("");
-  const [deviceToken,setDeviceToken]=useState("");
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -444,78 +440,102 @@ function BrainView({ user }: { user: User }) {
   const refresh=async()=>{
     setLoading(true);setError("");
     try{
-      const [d,o,v]=await Promise.all([
-        fetch("/api/company-brain",{cache:"no-store"}).then(async r=>{const b=await r.json() as {documents?:Doc[];error?:string};if(!r.ok)throw new Error(b.error??"Could not load Brain");return b.documents??[];}),
-        fetch("/api/passport",{cache:"no-store"}).then(async r=>{const b=await r.json() as {organizations?:PassportPayload["organizations"];error?:string};if(!r.ok)throw new Error(b.error??"Could not load organisations");return b.organizations??[];}),
-        fetch("/api/company-brain/devices",{cache:"no-store"}).then(async r=>{const b=await r.json() as {devices?:Device[];error?:string};if(!r.ok)throw new Error(b.error??"Could not load devices");return b.devices??[];})
+      const [docResponse,passportResponse]=await Promise.all([
+        fetch("/api/company-brain",{cache:"no-store"}),
+        fetch("/api/passport",{cache:"no-store"})
       ]);
-      setDocs(d);setOrgs(o);setDevices(v);setOrgId(current=>current||o[0]?.id||"");
+      const d=await docResponse.json() as {documents?:Doc[];error?:string};
+      const p=await passportResponse.json() as PassportPayload & {error?:string};
+      if(!docResponse.ok)throw new Error(d.error??"Could not load Brain");
+      if(!passportResponse.ok)throw new Error(p.error??"Could not load organisations");
+      setDocs(d.documents??[]);setOrgs(p.organizations??[]);setMembers(p.members??[]);
+      setOrgId(current=>current||p.organizations?.[0]?.id||"");
     }catch(e){setError(e instanceof Error?e.message:"Could not load Brain");}
     finally{setLoading(false);}
   };
   useEffect(()=>{void refresh();},[]);
   const activeOrg=orgs.find(o=>o.id===orgId);
-  const isAdmin=activeOrg?.role==="admin"||activeOrg?.role==="issuer";
+  const orgMembers=members.filter(m=>m.organizationId===orgId&&m.memberStatus==="active"&&m.email.toLowerCase()!==user.email.toLowerCase());
+  const visiblePeople=orgMembers.filter(m=>[m.displayName,m.email,m.passportCode,m.organizationUsername].some(v=>(v??"").toLowerCase().includes(peopleSearch.toLowerCase())));
+  const filtered=docs.filter(d=>d.fileName.toLowerCase().includes(query.toLowerCase()));
+  const togglePerson=(email:string)=>{
+    setSelectedEmails(current=>current.includes(email)?current.filter(v=>v!==email):[...current,email]);
+  };
   const upload=async(e:FormEvent)=>{
-    e.preventDefault();if(!file)return;setBusy(true);setError("");setMessage("");
+    e.preventDefault();
+    if(!file&&!linkUrl.trim()){setError("Choose a file or add a link.");return;}
+    if(visibility==="selected_people"&&!selectedEmails.length){setError("Select at least one person by their Passport ID.");return;}
+    setBusy(true);setError("");setMessage("");
     try{
-      const form=new FormData();form.append("file",file);form.append("organizationId",orgId);form.append("visibility",visibility);
-      form.append("downloadEnabled",String(allowDownload));form.append("deviceBindingMode",deviceMode);
-      form.append("userEmails",emails);form.append("meetingIds",meetingsText);
-      const r=await fetch("/api/company-brain",{method:"POST",body:form});
-      const b=await r.json() as {error?:string};if(!r.ok)throw new Error(b.error??"Upload failed");
-      setFile(null);setMessage("Document uploaded to Brain.");await refresh();
+      const form=new FormData();
+      if(file)form.append("file",file);
+      if(linkUrl.trim())form.append("linkUrl",linkUrl.trim());
+      form.append("organizationId",orgId);form.append("visibility",visibility);
+      form.append("userEmails",selectedEmails.join(","));
+      const response=await fetch("/api/company-brain",{method:"POST",body:form});
+      const body=await response.json() as {error?:string};
+      if(!response.ok)throw new Error(body.error??"Upload failed");
+      setFile(null);setLinkUrl("");setSelectedEmails([]);setVisibility("private");
+      setMessage("Saved to Brain. Organisation administrators can manage access from People.");
+      await refresh();
     }catch(e){setError(e instanceof Error?e.message:"Upload failed");}
     finally{setBusy(false);}
   };
-  const remove=async(id:string)=>{
-    if(!window.confirm("Permanently delete this Brain document?"))return;
-    setBusy(true);try{const r=await fetch("/api/company-brain?id="+encodeURIComponent(id),{method:"DELETE"});const b=await r.json() as {error?:string};if(!r.ok)throw new Error(b.error??"Delete failed");setMessage("Document deleted.");await refresh();}
-    catch(e){setError(e instanceof Error?e.message:"Delete failed");}finally{setBusy(false);}
-  };
   const download=async(doc:Doc)=>{
     try{
-      const deviceId=window.localStorage.getItem("vaartax-managed-device-token")??"";
-      if(doc.deviceBindingMode==="managed"&&!deviceId)throw new Error("This download requires an enrolled company device.");
-      const headers:Record<string,string>={};if(deviceId)headers["x-vaartax-device-id"]=deviceId;
-      const r=await fetch("/api/company-brain?id="+encodeURIComponent(doc.id)+"&action=download",{headers});
-      if(!r.ok){const b=await r.json() as {error?:string};throw new Error(b.error??"Download denied");}
-      const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=doc.fileName;a.click();URL.revokeObjectURL(url);
+      const headers:Record<string,string>={};
+      if(!doc.isAdmin){
+        if(!doc.assignedDeviceId)throw new Error("Your organisation has not assigned a download device.");
+        const token=window.localStorage.getItem("vaartax-device:"+doc.assignedDeviceId)??"";
+        if(!token)throw new Error("This browser is not the organisation-enrolled device for this download.");
+        headers["x-vaartax-device-id"]=token;
+      }
+      const response=await fetch("/api/company-brain?id="+encodeURIComponent(doc.id)+"&action=download",{headers});
+      if(!response.ok){const body=await response.json() as {error?:string};throw new Error(body.error??"Download denied");}
+      const blob=await response.blob();const url=URL.createObjectURL(blob);const anchor=document.createElement("a");
+      anchor.href=url;anchor.download=doc.fileName;anchor.click();URL.revokeObjectURL(url);
     }catch(e){setError(e instanceof Error?e.message:"Download failed");}
   };
-  const enroll=async()=>{
-    if(!orgId||deviceName.trim().length<2||deviceToken.length<20){setError("Enter an organisation, device name and unique enrollment token (at least 20 characters).");return;}
+  const remove=async(doc:Doc)=>{
+    if(!window.confirm("Delete this Brain item permanently?"))return;
     setBusy(true);setError("");
     try{
-      const r=await fetch("/api/company-brain/devices",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({organizationId:orgId,deviceName,deviceId:deviceToken})});
-      const b=await r.json() as {error?:string};if(!r.ok)throw new Error(b.error??"Enrollment failed");
-      window.localStorage.setItem("vaartax-managed-device-token",deviceToken);setDeviceName("");setDeviceToken("");setMessage("Device enrolled in this browser profile.");await refresh();
-    }catch(e){setError(e instanceof Error?e.message:"Enrollment failed");}finally{setBusy(false);}
+      const response=await fetch("/api/company-brain?id="+encodeURIComponent(doc.id),{method:"DELETE"});
+      const body=await response.json() as {error?:string};
+      if(!response.ok)throw new Error(body.error??"Delete failed");
+      setMessage("Brain item deleted.");await refresh();
+    }catch(e){setError(e instanceof Error?e.message:"Delete failed");}
+    finally{setBusy(false);}
   };
-  const setDeviceStatus=async(id:string,status:string)=>{
-    setBusy(true);try{const r=await fetch("/api/company-brain/devices",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({deviceId:id,status})});const b=await r.json() as {error?:string};if(!r.ok)throw new Error(b.error??"Device update failed");await refresh();}
-    catch(e){setError(e instanceof Error?e.message:"Device update failed");}finally{setBusy(false);}
-  };
-  const filtered=docs.filter(d=>d.fileName.toLowerCase().includes(query.toLowerCase()));
   if(loading)return <div className="vx-page"><LoadingState/></div>;
   return <div className="vx-page page-in brain-page">
-    <section className="vx-page-title"><div><span className="eyebrow"><Bot size={14}/> Knowledge workspace</span><h1>Brain</h1><p>Organisation-specific knowledge for your school, employer or professional workspace.</p></div><button className="btn btn-glass" onClick={()=>void refresh()}><RefreshCw size={16}/> Refresh</button></section>
+    <section className="vx-page-title"><div><span className="eyebrow"><Bot size={14}/> Knowledge workspace</span><h1>Brain</h1><p>Keep files and useful links organised by the school, employer or workspace they belong to.</p></div><button className="btn btn-glass" onClick={()=>void refresh()}><RefreshCw size={16}/> Refresh</button></section>
     {error?<p className="form-error passport-alert">{error}</p>:null}{message?<p className="passport-success">{message}</p>:null}
-    <section className="vx-panel passport-card"><div className="panel-head"><span><UploadCloud size={18}/></span><h2>Upload document</h2></div>
+    <section className="vx-panel passport-card brain-upload-panel">
+      <div className="panel-head"><span><UploadCloud size={18}/></span><h2>Add to Brain</h2></div>
+      <p className="passport-help">Choose the organisation this content belongs to. Its administrators can see organisation content and manage individual access.</p>
       <form className="brain-upload-form" onSubmit={upload}>
-        <label>Organisation<select value={orgId} onChange={e=>setOrgId(e.target.value)}><option value="">Personal private Brain</option>{orgs.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
-        <label>Visibility<select value={visibility} onChange={e=>setVisibility(e.target.value)}><option value="private">Private to me</option><option value="workspace">Organisation workspace</option><option value="selected_people">Selected people (comma-separated emails)</option><option value="selected_meetings">Selected meetings (comma-separated meeting IDs)</option></select></label>
-        {visibility==="selected_people"?<label>People's VaartaX emails<input value={emails} onChange={e=>setEmails(e.target.value)} placeholder="user@school.edu, user@company.com"/></label>:null}
-        {visibility==="selected_meetings"?<label>Meeting IDs<input value={meetingsText} onChange={e=>setMeetingsText(e.target.value)} placeholder="Meeting IDs, comma-separated"/></label>:null}
-        <label className="brain-file-input">Document<input type="file" accept=".txt,.md,.markdown,.csv,.json,text/plain,text/markdown,text/csv,application/json" onChange={e=>setFile(e.target.files?.[0]??null)} required/><small>{file?file.name:"TXT, Markdown, CSV or JSON · up to 5 MB"}</small></label>
-        {isAdmin?<><label className="brain-check"><input type="checkbox" checked={allowDownload} onChange={e=>setAllowDownload(e.target.checked)}/> Allow downloads for authorised users</label><label>Download device policy<select value={deviceMode} onChange={e=>setDeviceMode(e.target.value)} disabled={!allowDownload}><option value="none">Any authorised device</option><option value="managed">Enrolled organisation devices only</option></select></label></>:null}
-        <button className="btn btn-primary" disabled={busy||!file}>{busy?"Uploading…":<><UploadCloud size={16}/> Upload to Brain</>}</button>
+        <label>Organisation<select value={orgId} onChange={e=>{setOrgId(e.target.value);setSelectedEmails([]);}}><option value="">Personal Brain (no organisation)</option>{orgs.map(o=><option key={o.id} value={o.id}>{o.name} · {o.publicCode}</option>)}</select></label>
+        <label>Who can view this?<select value={visibility} onChange={e=>{setVisibility(e.target.value as "private"|"selected_people");setSelectedEmails([]);}}><option value="private">Private to me</option><option value="selected_people">Selected people</option></select></label>
+        {visibility==="selected_people"?<div className="brain-people-picker">
+          <div className="brain-picker-head"><strong>Select people</strong><small>Search by Passport ID or Organisation ID</small></div>
+          <div className="brain-search"><Search size={16}/><input value={peopleSearch} onChange={e=>setPeopleSearch(e.target.value)} placeholder="Search ID, name or email…"/></div>
+          <div className="brain-picker-list">{visiblePeople.map(member=><label key={member.id} className="brain-picker-person"><input type="checkbox" checked={selectedEmails.includes(member.email)} onChange={()=>togglePerson(member.email)}/><span><strong>{member.displayName||member.email}</strong><small>{member.passportCode||"Passport pending"} · {member.organizationUsername||"Organisation ID pending"}</small></span></label>)}{visiblePeople.length===0?<p className="passport-muted">No active organisation members match this search.</p>:null}</div>
+          <small className="brain-selected-count">{selectedEmails.length} people selected</small>
+        </div>:null}
+        <div className="brain-file-drop"><FileText size={19}/><div><strong>{file?file.name:"Choose any file to store"}</strong><small>{file?(file.size/1024/1024).toFixed(2)+" MB · "+(file.type||"Unknown file type"):"PDF, Word, Excel, PowerPoint, images, audio, video, archives and more · up to 25 MB"}</small></div><label className="btn btn-glass compact">Browse<input type="file" onChange={e=>setFile(e.target.files?.[0]??null)}/></label></div>
+        <label>Or save a link<input type="url" value={linkUrl} onChange={e=>setLinkUrl(e.target.value)} placeholder="https://…"/></label>
+        <button className="btn btn-primary" disabled={busy||(!file&&!linkUrl.trim())}>{busy?"Saving…":<><UploadCloud size={16}/> Save to Brain</>}</button>
       </form>
     </section>
-    <section className="vx-panel passport-card"><div className="panel-head"><span><FileText size={18}/></span><h2>Knowledge library</h2></div><div className="brain-search"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search documents by name…"/></div>
-      <div className="brain-document-list">{filtered.map(doc=><article key={doc.id}><span><FileText size={18}/></span><div><strong>{doc.fileName}</strong><small>{orgs.find(o=>o.id===doc.organizationId)?.name??(doc.organizationId?"Organisation":"Private")} · {doc.visibility} · {formatDate(doc.createdAt)}</small><small>{doc.contentType} · {doc.status} · Downloads {doc.downloadEnabled?"enabled":"disabled"}{doc.deviceBindingMode==="managed"?" · Managed device policy":""}</small></div><div className="brain-document-actions">{doc.downloadEnabled?<button className="btn btn-glass compact" onClick={()=>void download(doc)}><Download size={14}/> Download</button>:null}{doc.isOwner?<button className="vx-icon" disabled={busy} onClick={()=>void remove(doc.id)} aria-label="Delete document"><Trash2 size={15}/></button>:null}</div></article>)}{filtered.length===0?<p className="passport-muted">No Brain documents found.</p>:null}</div>
+    <section className="vx-panel passport-card brain-library-panel">
+      <div className="panel-head"><span><FileText size={18}/></span><h2>{activeOrg?.role==="admin"||activeOrg?.role==="issuer"?"Organisation Brain library":"My Brain library"}</h2></div>
+      <div className="brain-search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search file names and links…"/></div>
+      <div className="brain-document-list">{filtered.map(doc=><article key={doc.id}>
+        <span><FileText size={18}/></span><div><strong>{doc.fileName}</strong><small>{orgs.find(o=>o.id===doc.organizationId)?.name??(doc.organizationId?"Organisation":"Personal Brain")} · {doc.visibility==="selected_people"?"Selected people":"Private to me"} · {formatDate(doc.createdAt)}</small><small>{doc.contentType} · {doc.status}</small></div>
+        <div className="brain-document-actions">{doc.isAdmin||doc.canDownload?<button className="btn btn-glass compact" onClick={()=>void download(doc)}><Download size={14}/> Download</button>:<small className="brain-download-locked"><ShieldCheck size={13}/> Download not authorised</small>}{doc.isOwner||doc.isAdmin?<button className="vx-icon" disabled={busy} onClick={()=>void remove(doc)} aria-label="Delete item"><Trash2 size={15}/></button>:null}</div>
+      </article>)}{filtered.length===0?<p className="passport-muted">No Brain items found for this account and organisation.</p>:null}</div>
     </section>
-    {isAdmin?<section className="vx-panel passport-card"><div className="panel-head"><span><Laptop size={18}/></span><h2>Managed organisation devices</h2></div><p className="passport-help">Register an organisation-controlled device token and revoke it at any time. Browser-local tokens are not proof of physical ownership; strict enforcement requires device certificates or MDM integration.</p><div className="brain-device-enroll"><label>Device name<input value={deviceName} onChange={e=>setDeviceName(e.target.value)} placeholder="e.g. School laptop 04"/></label><label>Unique device enrollment token<input value={deviceToken} onChange={e=>setDeviceToken(e.target.value)} placeholder="IT-issued random enrollment token"/></label><button className="btn btn-primary" disabled={busy} onClick={()=>void enroll()}><Plus size={15}/> Enroll device</button></div><div className="brain-device-list">{devices.filter(d=>d.organizationId===orgId).map(d=><article key={d.id}><div><strong>{d.deviceName}</strong><small>{d.lastSeenAt?("Last used "+formatDate(d.lastSeenAt)):"Never used"}</small></div><span className={d.status==="active"?"org-member-active":"org-member-inactive"}>{d.status}</span><button className="btn btn-glass compact" disabled={busy} onClick={()=>void setDeviceStatus(d.id,d.status==="active"?"revoked":"active")}>{d.status==="active"?"Revoke":"Reactivate"}</button></article>)}</div></section>:null}
   </div>;
 }
 
