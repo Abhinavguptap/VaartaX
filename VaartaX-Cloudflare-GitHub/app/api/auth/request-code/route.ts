@@ -12,7 +12,7 @@ export async function POST(request: Request) {
     const displayName = clean(body.displayName, 80);
     const mode = body.mode === "signup" ? "signup" : body.mode === "login" ? "login" : null;
 
-    if (!mode || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!mode || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
       return Response.json({ error: "Enter a valid email address" }, { status: 400 });
     }
     if (mode === "signup" && displayName.length < 2) {
@@ -21,17 +21,16 @@ export async function POST(request: Request) {
 
     const db = getDb();
     const [existingUser] = await db.select({ email: users.email }).from(users).where(eq(users.email, email)).limit(1);
-    if (mode === "login" && !existingUser) {
-      return Response.json({ error: "No VaartaX account exists for this email. Choose Create new account." }, { status: 404 });
-    }
-    if (mode === "signup" && existingUser) {
-      return Response.json({ error: "An account already exists for this email. Choose Existing user login." }, { status: 409 });
-    }
+    const accountModeMatches = mode === "login" ? Boolean(existingUser) : !existingUser;
+
+    // Keep the response shape/status identical for existing and non-existing
+    // accounts. The actual challenge is sent only when the requested flow is valid.
+    if (!accountModeMatches) return Response.json({ ok: true });
 
     const [previous] = await db.select({ createdAt: authCodes.createdAt }).from(authCodes)
       .where(eq(authCodes.email, email)).orderBy(desc(authCodes.createdAt)).limit(1);
     if (previous && Date.now() - new Date(previous.createdAt).getTime() < 60_000) {
-      return Response.json({ error: "Please wait one minute before requesting another code" }, { status: 429 });
+      return Response.json({ ok: true });
     }
 
     const code = makeCode();
@@ -49,7 +48,7 @@ export async function POST(request: Request) {
     if (status !== "sent") {
       await db.delete(authCodes).where(eq(authCodes.id, id));
       const error = status === "not_configured"
-        ? "Email login is not configured yet. Add RESEND_API_KEY and EMAIL_FROM in Cloudflare."
+        ? "Email login is temporarily unavailable."
         : "The verification email could not be sent. Please try again.";
       return Response.json({ error }, { status: 503 });
     }
@@ -61,10 +60,13 @@ export async function POST(request: Request) {
 }
 
 function clean(value: string | undefined, max: number) {
-  return value?.trim().replace(/\s+/g, " ").slice(0, max) ?? "";
+  return value?.trim().replace(/\\s+/g, " ").slice(0, max) ?? "";
 }
 
 function makeCode() {
-  const value = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
-  return value.toString().padStart(6, "0");
+  // Rejection sampling avoids modulo bias in the six-digit code space.
+  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
+  let value: number;
+  do { value = crypto.getRandomValues(new Uint32Array(1))[0]; } while (value >= limit);
+  return (value % 1_000_000).toString().padStart(6, "0");
 }
