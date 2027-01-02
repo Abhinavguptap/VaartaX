@@ -10,7 +10,6 @@ export type VaartaXUser = {
 };
 
 export const SESSION_COOKIE = "vaartax_session";
-const SESSION_AGE_SECONDS = 60 * 60 * 24 * 30;
 
 export async function getVaartaXUser(): Promise<VaartaXUser | null> {
   const cookieStore = await cookies();
