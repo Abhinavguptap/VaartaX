@@ -36,7 +36,7 @@ const nav: Array<{ label: View; icon: typeof LayoutDashboard }> = [
 ];
 
 export default function VaartaXApp({ user, signOutPath }: { user: User; signOutPath: string | null }) {
-  const [view, setView] = useState<View>("Overview");
+  const [view, setView] = useState<View>(user.accountType === "organisation" ? "Passport" : "Overview");
   const [data, setData] = useState<Bootstrap>({ actor: user, meetings: [], tasks: [], decisions: [], recordings: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -107,7 +107,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <aside className={`vx-sidebar ${mobileNav ? "is-open" : ""}`}>
         <div className="vx-side-head"><VaartaXBrand priority /><button className="vx-icon mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={19} /></button></div>
         <nav className="vx-nav" aria-label="Workspace navigation">
-          {nav.map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
+          {nav.filter(({ label }) => user.accountType !== "organisation" || label === "Passport" || label === "Settings").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
         </nav>
         <div className="vx-profile">
           <ProfileAvatar key={profileVersion} name={data.actor.displayName} version={profileVersion} />
@@ -120,7 +120,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <section className="vx-workspace">
         <header className="vx-topbar">
           <div><button className="vx-icon mobile-only" onClick={() => setMobileNav(true)} aria-label="Open navigation"><Menu size={20} /></button><div><small>VaartaX workspace</small><strong>{view}</strong></div></div>
-          <div className="top-actions"><PwaInstallButton /><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button><button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
+          <div className="top-actions">{user.accountType === "individual" ? <><PwaInstallButton /><button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button><button className="btn btn-glass" onClick={() => setJoinCodeOpen(true)}><Hash size={17} /> Join with code</button><button className="btn btn-glass" onClick={() => setCreateOpen(true)}><Plus size={17} /> New meeting</button></> : <button className="theme-toggle" onClick={toggleTheme} aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>}<button className="vx-icon" onClick={() => void load()} aria-label="Refresh workspace"><RefreshCw size={18} /></button></div>
         </header>
 
         <div className="vx-content">
