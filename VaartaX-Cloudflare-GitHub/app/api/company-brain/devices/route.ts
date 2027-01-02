@@ -48,8 +48,9 @@ export async function POST(request: Request) {
     const organizationId = String(body.organizationId ?? "");
     const userEmail = String(body.userEmail ?? "").trim().toLowerCase();
     const deviceName = String(body.deviceName ?? "").trim().slice(0, 100);
-    if (!organizationId || !userEmail || deviceName.length < 2) {
-      return Response.json({ error: "Organisation, member and device name are required." }, { status: 400 });
+    const publicKeyJwk = body.publicKeyJwk as Record<string, unknown> | undefined;
+    if (!organizationId || !userEmail || deviceName.length < 2 || publicKeyJwk?.kty !== "EC" || publicKeyJwk?.crv !== "P-256" || typeof publicKeyJwk.x !== "string" || typeof publicKeyJwk.y !== "string") {
+      return Response.json({ error: "Organisation, member, device name and a valid P-256 public key are required." }, { status: 400 });
     }
     const admin = await requireOrgAdmin(actor.email, organizationId);
     if (!admin) return Response.json({ error: "Only an active organisation administrator or issuer can enroll devices." }, { status: 403 });
@@ -60,13 +61,13 @@ export async function POST(request: Request) {
     )).limit(1);
     if (!member) return Response.json({ error: "The selected person is not an active organisation member." }, { status: 404 });
 
-    const enrollmentToken = "vtxd_" + Array.from(crypto.getRandomValues(new Uint8Array(32)), v => v.toString(16).padStart(2, "0")).join("");
-    const deviceIdHash = await hashValue(enrollmentToken);
+    const publicKey = JSON.stringify(publicKeyJwk);
+    const deviceIdHash = await hashValue(publicKey);
     const id = crypto.randomUUID();
     const db = getDb();
     await db.insert(companyBrainDevices).values({
       id, organizationId, userEmail, deviceName, deviceIdHash,
-      enrolledByEmail: actor.email, status: "active", lastSeenAt: null,
+      publicKey, enrolledByEmail: actor.email, status: "active", lastSeenAt: null,
     });
     await db.insert(companyBrainAuditEvents).values({
       id: crypto.randomUUID(), organizationId, actorEmail: actor.email,
@@ -75,8 +76,7 @@ export async function POST(request: Request) {
     });
     return Response.json({
       device: { id, organizationId, userEmail, deviceName, status: "active" },
-      enrollmentToken,
-      instruction: "Provision this one-time token to the named organisation device using your IT process. It is not shown again.",
+      instruction: "The device's non-exportable private key is stored in this browser profile. Revoke the device here to block future downloads.",
     }, { status: 201 });
   } catch (error) { return routeError(error); }
 }
