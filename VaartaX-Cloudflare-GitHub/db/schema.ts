@@ -315,6 +315,7 @@ export const passportOrganizations = sqliteTable("passport_organizations", {
   officialEmail: text("official_email").notNull().default(""),
   website: text("website").notNull().default(""),
   contactName: text("contact_name").notNull().default(""),
+  status: text("status").notNull().default("active"),
   publicCode: text("public_code").notNull(),
   createdByEmail: text("created_by_email").notNull(),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
