@@ -226,17 +226,40 @@ export async function DELETE(request: Request) {
         if (!grant?.canDownload || !grant.deviceId) {
           return Response.json({ error: "Your organisation administrator has not enabled downloads for you on an enrolled device." }, { status: 403 });
         }
-        const token = request.headers.get("x-vaartax-device-id") ?? "";
-        if (!token) return Response.json({ error: "This download is restricted to your organisation-enrolled device." }, { status: 403 });
-        const tokenHash = await hashValue(token);
+        const deviceId = request.headers.get("x-vaartax-device-id") ?? "";
+        const timestamp = request.headers.get("x-vaartax-device-timestamp") ?? "";
+        const nonce = request.headers.get("x-vaartax-device-nonce") ?? "";
+        const signature = request.headers.get("x-vaartax-device-signature") ?? "";
+        if (!deviceId || deviceId !== grant.deviceId || !timestamp || !nonce || nonce.length > 100 || !signature) {
+          return Response.json({ error: "This download is restricted to the organisation-enrolled device assigned to you." }, { status: 403 });
+        }
+        const signedAt = Number(timestamp);
+        if (!Number.isFinite(signedAt) || Math.abs(Date.now() - signedAt) > 60_000) {
+          return Response.json({ error: "The device authorisation has expired. Retry the download." }, { status: 403 });
+        }
         const [device] = await db.select().from(companyBrainDevices).where(and(
-          eq(companyBrainDevices.id, grant.deviceId),
+          eq(companyBrainDevices.id, deviceId),
           eq(companyBrainDevices.organizationId, document.organizationId ?? ""),
           eq(companyBrainDevices.userEmail, actor.email),
-          eq(companyBrainDevices.deviceIdHash, tokenHash),
           eq(companyBrainDevices.status, "active"),
         )).limit(1);
-        if (!device) return Response.json({ error: "This device is not authorised or has been revoked." }, { status: 403 });
+        if (!device?.publicKey) return Response.json({ error: "This device is not authorised or has been revoked." }, { status: 403 });
+        let signatureBytes: Uint8Array;
+        let publicKeyJwk: JsonWebKey;
+        try {
+          const base64 = signature.replace(/-/g, "+").replace(/_/g, "/");
+          const binary = atob(base64 + "=".repeat((4 - base64.length % 4) % 4));
+          signatureBytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+          publicKeyJwk = JSON.parse(device.publicKey) as JsonWebKey;
+        } catch {
+          return Response.json({ error: "Invalid device signature." }, { status: 403 });
+        }
+        const publicKey = await crypto.subtle.importKey("jwk", publicKeyJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+        const payload = deviceId + "|" + id + "|" + timestamp + "|" + nonce;
+        const validSignature = await crypto.subtle.verify(
+          { name: "ECDSA", hash: "SHA-256" }, publicKey, signatureBytes, new TextEncoder().encode(payload),
+        );
+        if (!validSignature) return Response.json({ error: "The enrolled device could not be verified." }, { status: 403 });
         await db.update(companyBrainDevices).set({ lastSeenAt: new Date().toISOString() }).where(eq(companyBrainDevices.id, device.id));
       }
       const { BUCKET } = getRuntimeEnv();
