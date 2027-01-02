@@ -299,3 +299,109 @@ export const meetingTranscriptEmbeddings = sqliteTable(
     index("meeting_embeddings_owner_idx").on(table.ownerEmail, table.meetingId),
   ],
 );
+
+
+/**
+ * VaartaX Passport: organisation-originated identity and source-attributed records.
+ * VaartaX stores attribution and access controls; it does not independently verify
+ * the factual accuracy of organisation-issued records.
+ */
+export const passportOrganizations = sqliteTable("passport_organizations", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  type: text("type").notNull(),
+  createdByEmail: text("created_by_email").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("passport_org_creator_idx").on(table.createdByEmail, table.createdAt),
+]);
+
+export const passportOrganizationMembers = sqliteTable("passport_organization_members", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  email: text("email").notNull(),
+  role: text("role").notNull().default("admin"),
+  status: text("status").notNull().default("active"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("passport_org_member_unique_idx").on(table.organizationId, table.email),
+  index("passport_org_member_email_idx").on(table.email, table.status),
+]);
+
+export const passports = sqliteTable("passports", {
+  id: text("id").primaryKey(),
+  passportCode: text("passport_code").notNull(),
+  email: text("email").notNull(),
+  displayName: text("display_name").notNull(),
+  createdByOrganizationId: text("created_by_organization_id").notNull(),
+  createdByEmail: text("created_by_email").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("passports_code_unique_idx").on(table.passportCode),
+  uniqueIndex("passports_email_unique_idx").on(table.email),
+  index("passports_creator_org_idx").on(table.createdByOrganizationId, table.createdAt),
+]);
+
+export const passportOrganizationLinks = sqliteTable("passport_organization_links", {
+  id: text("id").primaryKey(),
+  passportId: text("passport_id").notNull(),
+  organizationId: text("organization_id").notNull(),
+  relationshipType: text("relationship_type").notNull(),
+  status: text("status").notNull().default("active"),
+  linkedByEmail: text("linked_by_email").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("passport_org_link_unique_idx").on(table.passportId, table.organizationId),
+  index("passport_org_link_org_idx").on(table.organizationId, table.createdAt),
+]);
+
+export const passportRecords = sqliteTable("passport_records", {
+  id: text("id").primaryKey(),
+  passportId: text("passport_id").notNull(),
+  organizationId: text("organization_id").notNull(),
+  recordType: text("record_type").notNull(),
+  title: text("title").notNull(),
+  description: text("description").notNull().default(""),
+  startDate: text("start_date"),
+  endDate: text("end_date"),
+  status: text("status").notNull().default("recorded"),
+  issuedByEmail: text("issued_by_email").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("passport_records_subject_idx").on(table.passportId, table.createdAt),
+  index("passport_records_issuer_idx").on(table.organizationId, table.createdAt),
+]);
+
+export const passportCertifications = sqliteTable("passport_certifications", {
+  id: text("id").primaryKey(),
+  passportId: text("passport_id").notNull(),
+  ownerEmail: text("owner_email").notNull(),
+  name: text("name").notNull(),
+  issuer: text("issuer").notNull().default(""),
+  issueDate: text("issue_date"),
+  expiryDate: text("expiry_date"),
+  credentialUrl: text("credential_url").notNull().default(""),
+  notes: text("notes").notNull().default(""),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("passport_certs_subject_idx").on(table.passportId, table.createdAt),
+  index("passport_certs_owner_idx").on(table.ownerEmail, table.createdAt),
+]);
+
+export const passportAuditEvents = sqliteTable("passport_audit_events", {
+  id: text("id").primaryKey(),
+  passportId: text("passport_id"),
+  organizationId: text("organization_id"),
+  actorEmail: text("actor_email").notNull(),
+  action: text("action").notNull(),
+  targetId: text("target_id"),
+  details: text("details").notNull().default("{}"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  index("passport_audit_subject_idx").on(table.passportId, table.createdAt),
+  index("passport_audit_org_idx").on(table.organizationId, table.createdAt),
+]);
