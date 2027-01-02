@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { companyBrainChunks, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, passportOrganizationMembers, decisions, meetingChat, meetingInvites, meetings, participants, tasks, transcriptSegments } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
@@ -53,31 +53,36 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     const participant = await db.select({ displayName: participants.displayName }).from(participants).where(and(eq(participants.meetingId, meeting.id), eq(participants.email, actor.email))).limit(1);
     // Company Brain retrieval is tenant-scoped to the meeting owner. Documents are
     // never searched across unrelated organisations.
-    const knowledgeRows = await db.select({
+    const orgMemberships = await db.select({
+      organizationId: passportOrganizationMembers.organizationId,
+      role: passportOrganizationMembers.role,
+    }).from(passportOrganizationMembers).where(and(
+      eq(passportOrganizationMembers.email, actor.email),
+      eq(passportOrganizationMembers.status, "active"),
+    ));
+    const adminOrgIds = orgMemberships.filter(row => ["admin", "issuer"].includes(row.role)).map(row => row.organizationId);
+    const selectedDocs = await db.select({ documentId: companyBrainDocumentUsers.documentId })
+      .from(companyBrainDocumentUsers).where(and(
+        eq(companyBrainDocumentUsers.userEmail, actor.email),
+        eq(companyBrainDocumentUsers.canView, true),
+      ));
+    const selectedDocIds = selectedDocs.map(row => row.documentId);
+    const docConditions = [
+      eq(companyBrainDocuments.ownerEmail, actor.email),
+      ...(adminOrgIds.length ? [inArray(companyBrainDocuments.organizationId, adminOrgIds)] : []),
+      ...(selectedDocIds.length ? [inArray(companyBrainDocuments.id, selectedDocIds)] : []),
+    ];
+    const authorisedDocs = await db.select({ id: companyBrainDocuments.id })
+      .from(companyBrainDocuments).where(or(...docConditions)).limit(500);
+    const authorisedDocIds = authorisedDocs.map(row => row.id);
+    const knowledgeRows = authorisedDocIds.length ? await db.select({
       fileName: companyBrainDocuments.fileName,
       extractedText: companyBrainChunks.content,
       documentId: companyBrainDocuments.id,
-      ownerEmail: companyBrainDocuments.ownerEmail,
-      organizationId: companyBrainDocuments.organizationId,
-      visibility: companyBrainDocuments.visibility,
     }).from(companyBrainChunks)
       .innerJoin(companyBrainDocuments, eq(companyBrainChunks.documentId, companyBrainDocuments.id))
-      .where(and(eq(companyBrainChunks.ownerEmail, meeting.ownerEmail), eq(companyBrainDocuments.ownerEmail, meeting.ownerEmail)))
-      .limit(1200);
-    const orgMemberships = await db.select({ organizationId: passportOrganizationMembers.organizationId })
-      .from(passportOrganizationMembers)
-      .where(and(eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active")));
-    const orgIds = new Set(orgMemberships.map(row => row.organizationId));
-    const selectedDocs = await db.select({ documentId: companyBrainDocumentUsers.documentId }).from(companyBrainDocumentUsers).where(eq(companyBrainDocumentUsers.userEmail, actor.email));
-    const allowedMeetings = await db.select({ documentId: companyBrainDocumentMeetings.documentId }).from(companyBrainDocumentMeetings).where(eq(companyBrainDocumentMeetings.meetingId, meeting.id));
-    const selectedDocIds = new Set(selectedDocs.map(row => row.documentId));
-    const meetingDocIds = new Set(allowedMeetings.map(row => row.documentId));
-    const authorisedKnowledge = knowledgeRows.filter(row =>
-      row.ownerEmail === actor.email ||
-      (row.visibility === "workspace" && Boolean(row.organizationId && orgIds.has(row.organizationId))) ||
-      selectedDocIds.has(row.documentId) ||
-      (row.visibility === "selected_meetings" && meetingDocIds.has(row.documentId))
-    );
+      .where(inArray(companyBrainChunks.documentId, authorisedDocIds))
+      .limit(1200) : [];
     const queryTerms = [...new Set(question.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(0, 32);
     const rankedKnowledge = authorisedKnowledge
       .map((chunk) => {
