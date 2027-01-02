@@ -460,10 +460,10 @@ async function signManagedDeviceRequest(deviceId:string,documentId:string) {
   if(!record?.privateKey)throw new Error("This browser is not enrolled by your organisation for this download.");
   const timestamp=Date.now().toString();
   const nonce=crypto.randomUUID();
-  const payload=deviceId+"\\n"+documentId+"\\n"+timestamp+"\\n"+nonce;
+  const payload=deviceId+"|"+documentId+"|"+timestamp+"|"+nonce;
   const signature=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},record.privateKey,new TextEncoder().encode(payload)));
   let binary="";for(const byte of signature)binary+=String.fromCharCode(byte);
-  const signatureBase64=btoa(binary).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/g,"");
+  const signatureBase64=btoa(binary).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");
   return {
     "x-vaartax-device-id":deviceId,
     "x-vaartax-device-timestamp":timestamp,
