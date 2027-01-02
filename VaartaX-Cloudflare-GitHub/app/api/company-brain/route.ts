@@ -142,9 +142,7 @@ export async function POST(request: Request) {
 
     const contentType = file.type.toLowerCase().split(";", 1)[0] || "application/octet-stream";
     const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-    const textLike = contentType.startsWith("text/") ||
-      ["txt", "md", "markdown", "csv", "json", "xml", "html", "htm", "log"].includes(extension);
-    const extractedText = textLike ? (await file.text()).replace(/\u0000/g, "").trim() : "";
+    const extractedText = await extractDocumentText(file, contentType, extension);
     const id = crypto.randomUUID();
     const namespace = (await hashValue(actor.email.toLowerCase())).slice(0, 32);
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(-140) || `file-${id}`;
@@ -273,6 +271,96 @@ export async function DELETE(request: Request) {
   } catch (error) {
     return routeError(error);
   }
+}
+
+
+async function extractDocumentText(file: File, contentType: string, extension: string) {
+  const textLike = contentType.startsWith("text/") ||
+    ["txt", "md", "markdown", "csv", "json", "xml", "html", "htm", "log"].includes(extension);
+  if (textLike) return (await file.text()).replace(/\u0000/g, "").trim();
+  if (["docx", "pptx", "xlsx"].includes(extension)) {
+    try { return await extractOfficeZip(await file.arrayBuffer(), extension); } catch { return ""; }
+  }
+  if (extension === "pdf" || contentType === "application/pdf") {
+    try { return await extractPdfText(await file.arrayBuffer()); } catch { return ""; }
+  }
+  return "";
+}
+
+async function inflateBytes(bytes: Uint8Array, format: string) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format as CompressionFormat));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function extractOfficeZip(buffer: ArrayBuffer, extension: string) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65558); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return "";
+  const count = view.getUint16(eocd + 10, true);
+  let offset = view.getUint32(eocd + 16, true);
+  const decoder = new TextDecoder();
+  const entries = new Map<string,string>();
+  for (let index = 0; index < count && offset + 46 < bytes.length; index++) {
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = decoder.decode(bytes.slice(offset + 46, offset + 46 + nameLength));
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    const localExtraLength = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const compressed = bytes.slice(dataStart, dataStart + compressedSize);
+    if (method === 0) entries.set(name, decoder.decode(compressed));
+    else if (method === 8) {
+      try { entries.set(name, decoder.decode(await inflateBytes(compressed, "deflate-raw"))); } catch {}
+    }
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  let xml = "";
+  if (extension === "docx") xml = entries.get("word/document.xml") ?? "";
+  if (extension === "pptx") {
+    xml = [...entries.entries()].filter(([name]) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+      .sort(([a],[b]) => a.localeCompare(b, undefined, {numeric:true})).map(([,value]) => value).join("\n");
+  }
+  if (extension === "xlsx") {
+    const shared = entries.get("xl/sharedStrings.xml") ?? "";
+    const sheets = [...entries.entries()].filter(([name]) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name))
+      .sort(([a],[b]) => a.localeCompare(b, undefined, {numeric:true})).map(([,value]) => value).join("\n");
+    xml = shared + "\n" + sheets;
+  }
+  return xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ").trim().slice(0, 500_000);
+}
+
+async function extractPdfText(buffer: ArrayBuffer) {
+  const decoder = new TextDecoder("latin1");
+  const raw = decoder.decode(buffer);
+  const streams: string[] = [raw];
+  const streamPattern = /\/FlateDecode[\s\S]{0,160}?stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match: RegExpExecArray | null;
+  while ((match = streamPattern.exec(raw))) {
+    const start = match.index + match[0].indexOf(match[1]);
+    const bytes = new Uint8Array(buffer.slice(start, start + match[1].length));
+    try { streams.push(decoder.decode(await inflateBytes(bytes, "deflate"))); } catch {}
+  }
+  const output: string[] = [];
+  for (const stream of streams) {
+    const textOps = /\(((?:\\.|[^\\)])*)\)\s*Tj|\[((?:[^\]]|\\])*)\]\s*TJ/g;
+    let item: RegExpExecArray | null;
+    while ((item = textOps.exec(stream))) {
+      const value = item[1] ?? item[2] ?? "";
+      output.push(value.replace(/\\([()\\])/g, "$1").replace(/\\n/g, " ").replace(/\\r/g, " "));
+    }
+  }
+  return output.join(" ").replace(/\s+/g, " ").trim().slice(0, 500_000);
 }
 
 function chunkDocument(value: string) {
