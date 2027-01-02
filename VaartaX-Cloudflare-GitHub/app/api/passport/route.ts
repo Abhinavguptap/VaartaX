@@ -87,6 +87,7 @@ export async function POST(request: Request) {
       if (!organization) return Response.json({ error: "No organisation was found with that ID." }, { status: 404 });
       const [membership] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, organization.id), eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active"))).limit(1);
       if (membership) return Response.json({ error: "You are already associated with this organisation." }, { status: 409 });
+      if (organization.createdByEmail.toLowerCase() === actor.email.toLowerCase()) return Response.json({ error: "The organisation administrator cannot approve their own Passport request. Use a separate individual account." }, { status: 403 });
       const [pending] = await db.select().from(passportRequests).where(and(eq(passportRequests.organizationId, organization.id), eq(passportRequests.requesterEmail, actor.email), eq(passportRequests.status, "pending"))).limit(1);
       if (pending) return Response.json({ error: "Your request is already pending with this organisation." }, { status: 409 });
       const [existingPassport] = await db.select().from(passports).where(eq(passports.email, actor.email)).limit(1);
@@ -146,9 +147,26 @@ export async function POST(request: Request) {
       if (!passport) return Response.json({ error: "No Passport was found with that ID." }, { status: 404 });
       const [link] = await db.select().from(passportOrganizationLinks).where(and(eq(passportOrganizationLinks.passportId, passport.id), eq(passportOrganizationLinks.organizationId, organizationId), eq(passportOrganizationLinks.status, "active"))).limit(1);
       if (!link) return Response.json({ error: "This person is not an approved member of your organisation. Ask them to submit a membership request using your organisation ID." }, { status: 403 });
-      const [records] = await Promise.all([db.select().from(passportRecords).where(and(eq(passportRecords.passportId, passport.id), eq(passportRecords.organizationId, organizationId))).orderBy(desc(passportRecords.createdAt))]);
-      await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId: passport.id, organizationId, actorEmail: actor.email, action: "organisation_viewed_member_passport", details: "{}", createdAt: now });
-      return Response.json({ passport: { id: passport.id, passportCode: passport.passportCode, displayName: passport.displayName, email: passport.email, createdAt: passport.createdAt }, records });
+      const [records, certifications] = await Promise.all([
+        db.select({
+          id: passportRecords.id, organizationId: passportRecords.organizationId,
+          organizationName: passportOrganizations.name, recordType: passportRecords.recordType,
+          title: passportRecords.title, description: passportRecords.description,
+          startDate: passportRecords.startDate, endDate: passportRecords.endDate,
+          status: passportRecords.status, issuedByEmail: passportRecords.issuedByEmail,
+          createdAt: passportRecords.createdAt,
+        }).from(passportRecords)
+          .innerJoin(passportOrganizations, eq(passportRecords.organizationId, passportOrganizations.id))
+          .where(eq(passportRecords.passportId, passport.id)).orderBy(desc(passportRecords.createdAt)),
+        db.select({
+          id: passportCertifications.id, name: passportCertifications.name, issuer: passportCertifications.issuer,
+          issueDate: passportCertifications.issueDate, expiryDate: passportCertifications.expiryDate,
+          credentialUrl: passportCertifications.credentialUrl, notes: passportCertifications.notes,
+          createdAt: passportCertifications.createdAt,
+        }).from(passportCertifications).where(eq(passportCertifications.passportId, passport.id)).orderBy(desc(passportCertifications.createdAt)),
+      ]);
+      await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), passportId: passport.id, organizationId, actorEmail: actor.email, action: "organisation_viewed_member_passport_after_membership_approval", details: JSON.stringify({ recordsVisible: records.length, certificationsVisible: certifications.length }), createdAt: now });
+      return Response.json({ passport: { id: passport.id, passportCode: passport.passportCode, displayName: passport.displayName, email: passport.email, createdAt: passport.createdAt }, records, certifications });
     }
 
     if (action === "add_organisation_record") {
