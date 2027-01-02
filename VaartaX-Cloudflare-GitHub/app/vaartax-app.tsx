@@ -10,6 +10,7 @@ import {
   RefreshCw, Settings, ShieldCheck, Sparkles, UserRound, Video, X, UploadCloud, FileVideo,
   ChevronLeft, Hash, Mail, Sun, Moon, ImageUp, Puzzle, ExternalLink, Play, ListChecks, Send,
   Pencil, AlertTriangle, Building2, GraduationCap, Award, BriefcaseBusiness, Trash2, Users, Search,
+  FileText, Download, Laptop,
 } from "lucide-react";
 
 type View = "Overview" | "Meetings" | "Tasks" | "Brain" | "Passport" | "People" | "Settings";
