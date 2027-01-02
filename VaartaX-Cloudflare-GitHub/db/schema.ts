@@ -333,7 +333,7 @@ export const passportRequests = sqliteTable("passport_requests", {
 }, (table) => [
   index("passport_requests_org_status_idx").on(table.organizationId, table.status, table.createdAt),
   index("passport_requests_requester_idx").on(table.requesterEmail, table.createdAt),
-  uniqueIndex("passport_requests_pending_unique_idx").on(table.organizationId, table.requesterEmail, table.status),
+  index("passport_requests_pending_idx").on(table.organizationId, table.requesterEmail, table.status),
 ]);
 
 export const passportOrganizationMembers = sqliteTable("passport_organization_members", {
