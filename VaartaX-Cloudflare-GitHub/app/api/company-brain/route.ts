@@ -1,6 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { companyBrainChunks, companyBrainDocuments } from "@/db/schema";
+import { authSessions, companyBrainAuditEvents, companyBrainChunks, companyBrainDevices, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, passportOrganizationMembers, meetings } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { routeError } from "@/lib/route-response";
@@ -172,8 +172,11 @@ export async function DELETE(request: Request) {
     if (!canAccess || (document.ownerEmail !== actor.email && !isAdmin)) return Response.json({ error: "Only the owner or organisation administrator can delete this document." }, { status: 403 });
     const { BUCKET } = getRuntimeEnv();
     if (BUCKET) await BUCKET.delete(document.objectKey);
-    await db.delete(companyBrainChunks).where(and(eq(companyBrainChunks.documentId, id), eq(companyBrainChunks.ownerEmail, actor.email)));
-    await db.delete(companyBrainDocuments).where(and(eq(companyBrainDocuments.id, id), eq(companyBrainDocuments.ownerEmail, actor.email)));
+    await db.delete(companyBrainChunks).where(eq(companyBrainChunks.documentId, id));
+    await db.delete(companyBrainDocumentUsers).where(eq(companyBrainDocumentUsers.documentId, id));
+    await db.delete(companyBrainDocumentMeetings).where(eq(companyBrainDocumentMeetings.documentId, id));
+    await db.insert(companyBrainAuditEvents).values({ id: crypto.randomUUID(), organizationId: document.organizationId, documentId: id, actorEmail: actor.email, action: "document_deleted", details: "{}", createdAt: new Date().toISOString() });
+    await db.delete(companyBrainDocuments).where(eq(companyBrainDocuments.id, id));
     return Response.json({ deleted: true, id });
   } catch (error) {
     return routeError(error);
