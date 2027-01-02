@@ -38,7 +38,22 @@ export async function POST(request: Request) {
     const actor = await requireActor();
     const { BUCKET } = getRuntimeEnv();
     if (!BUCKET) return Response.json({ error: "Company Brain storage is unavailable" }, { status: 503 });
+    const db = getDb();
+    const organisations = await db.select({ id: passportOrganizationMembers.organizationId, role: passportOrganizationMembers.role })
+      .from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.status, "active")));
+    const orgIds = organisations.map(row => row.id);
     const form = await request.formData();
+    const requestedOrgId = String(form.get("organizationId") ?? "");
+    const organizationId = requestedOrgId || (orgIds.length === 1 ? orgIds[0] : "");
+    const requestedVisibility = String(form.get("visibility") ?? "private");
+    const visibility = ["private", "workspace", "selected_people", "selected_meetings"].includes(requestedVisibility) ? requestedVisibility : "private";
+    if (organizationId && !orgIds.includes(organizationId)) return Response.json({ error: "You are not an active member of this organisation." }, { status: 403 });
+    if (visibility !== "private" && !organizationId) return Response.json({ error: "Select the organisation this Brain document belongs to." }, { status: 400 });
+    const isOrgAdmin = organisations.some(row => row.id === organizationId && ["admin", "issuer"].includes(row.role));
+    const downloadEnabled = isOrgAdmin && form.get("downloadEnabled") === "true";
+    const deviceBindingMode = downloadEnabled && form.get("deviceBindingMode") === "managed" ? "managed" : "none";
+    const selectedUserEmails = visibility === "selected_people" ? String(form.get("userEmails") ?? "").split(",").map(v => v.trim().toLowerCase()).filter(Boolean).slice(0, 100) : [];
+    const selectedMeetingIds = visibility === "selected_meetings" ? String(form.get("meetingIds") ?? "").split(",").map(v => v.trim()).filter(Boolean).slice(0, 100) : [];
     const file = form.get("file");
     if (!(file instanceof File)) return Response.json({ error: "Choose a document to upload" }, { status: 400 });
     if (!file.size || file.size > MAX_DOCUMENT_BYTES) return Response.json({ error: "Documents must be between 1 byte and 5 MB" }, { status: 413 });
@@ -58,10 +73,11 @@ export async function POST(request: Request) {
       httpMetadata: { contentType },
       customMetadata: { documentId: id, ownerEmailHash: namespace },
     });
-    const db = getDb();
     const [document] = await db.insert(companyBrainDocuments).values({
       id,
       ownerEmail: actor.email,
+      organizationId: visibility === "private" ? null : organizationId,
+      visibility, downloadEnabled, deviceBindingMode,
       fileName: file.name.slice(0, 180),
       contentType,
       objectKey,
@@ -74,6 +90,24 @@ export async function POST(request: Request) {
       status: companyBrainDocuments.status,
       createdAt: companyBrainDocuments.createdAt,
     });
+    if (visibility === "selected_people") {
+      if (!selectedUserEmails.length) return Response.json({ error: "Choose at least one user for selected-people access." }, { status: 400 });
+      for (const email of selectedUserEmails) {
+        const [member] = await db.select({ email: passportOrganizationMembers.email }).from(passportOrganizationMembers)
+          .where(and(eq(passportOrganizationMembers.organizationId, organizationId), eq(passportOrganizationMembers.email, email), eq(passportOrganizationMembers.status, "active"))).limit(1);
+        if (!member) return Response.json({ error: "Selected users must be active members of this organisation." }, { status: 403 });
+      }
+      await db.insert(companyBrainDocumentUsers).values(selectedUserEmails.map(email => ({ id: crypto.randomUUID(), documentId: id, userEmail: email, grantedByEmail: actor.email })));
+    }
+    if (visibility === "selected_meetings") {
+      if (!selectedMeetingIds.length) return Response.json({ error: "Choose at least one meeting." }, { status: 400 });
+      for (const meetingId of selectedMeetingIds) {
+        const [meeting] = await db.select({ id: meetings.id }).from(meetings).where(and(eq(meetings.id, meetingId), eq(meetings.ownerEmail, actor.email))).limit(1);
+        if (!meeting) return Response.json({ error: "Only meetings you own may receive document access." }, { status: 403 });
+      }
+      await db.insert(companyBrainDocumentMeetings).values(selectedMeetingIds.map(meetingId => ({ id: crypto.randomUUID(), documentId: id, meetingId, grantedByEmail: actor.email })));
+    }
+    await db.insert(companyBrainAuditEvents).values({ id: crypto.randomUUID(), organizationId: organizationId || null, documentId: id, actorEmail: actor.email, action: "document_uploaded", details: JSON.stringify({ visibility, downloadEnabled, deviceBindingMode }), createdAt: new Date().toISOString() });
     const chunks = chunkDocument(extractedText);
     if (chunks.length) await db.insert(companyBrainChunks).values(chunks.map((content, chunkIndex) => ({
       id: crypto.randomUUID(),
