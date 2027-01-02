@@ -14,7 +14,7 @@ async function getOrganisationMemberships(db: ReturnType<typeof getDb>, email: s
     id: passportOrganizations.id, name: passportOrganizations.name, type: passportOrganizations.type,
     description: passportOrganizations.description, officialEmail: passportOrganizations.officialEmail,
     website: passportOrganizations.website, contactName: passportOrganizations.contactName,
-    status: passportOrganizations.status, publicCode: passportOrganizations.publicCode, role: passportOrganizationMembers.role,
+    organisationStatus: passportOrganizations.status, publicCode: passportOrganizations.publicCode, role: passportOrganizationMembers.role,
     status: passportOrganizationMembers.status,
   }).from(passportOrganizationMembers)
     .innerJoin(passportOrganizations, eq(passportOrganizationMembers.organizationId, passportOrganizations.id))
@@ -43,7 +43,14 @@ export async function GET() {
       }).from(passportRequests).innerJoin(passportOrganizations, eq(passportRequests.organizationId, passportOrganizations.id))
         .where(eq(passportRequests.requesterEmail, actor.email)).orderBy(desc(passportRequests.createdAt)),
     ]);
-    if (!passport) return Response.json({ passport: null, organizations, records: [], certifications: [], requests, myRequests });
+    const members = organisationIds.length ? await db.select({
+      id: passportOrganizationMembers.id, organizationId: passportOrganizationMembers.organizationId,
+      email: passportOrganizationMembers.email, organizationUsername: passportOrganizationMembers.organizationUsername,
+      memberStatus: passportOrganizationMembers.status, joinedAt: passportOrganizationMembers.createdAt,
+      passportId: passports.id, passportCode: passports.passportCode, displayName: passports.displayName,
+    }).from(passportOrganizationMembers).leftJoin(passports, eq(passportOrganizationMembers.email, passports.email))
+      .where(inArray(passportOrganizationMembers.organizationId, organisationIds)).orderBy(desc(passportOrganizationMembers.createdAt)) : [];
+    if (!passport) return Response.json({ passport: null, organizations, members, records: [], certifications: [], requests, myRequests });
     const [records, certifications] = await Promise.all([
       db.select({
         id: passportRecords.id, organizationId: passportRecords.organizationId, organizationName: passportOrganizations.name,
@@ -55,7 +62,7 @@ export async function GET() {
         .where(eq(passportRecords.passportId, passport.id)).orderBy(desc(passportRecords.createdAt)),
       db.select().from(passportCertifications).where(eq(passportCertifications.passportId, passport.id)).orderBy(desc(passportCertifications.createdAt)),
     ]);
-    return Response.json({ passport, organizations, records, certifications, requests, myRequests });
+    return Response.json({ passport, organizations, members, records, certifications, requests, myRequests });
   } catch (error) { return routeError(error); }
 }
 
@@ -138,6 +145,22 @@ export async function POST(request: Request) {
       }
       await db.update(passportRequests).set({ status: decision === "approve" ? "approved" : "rejected", reviewedByEmail: actor.email, reviewedAt: now }).where(eq(passportRequests.id, requestId));
       return Response.json({ status: decision === "approve" ? "approved" : "rejected", passportId });
+    }
+
+    if (action === "set_member_status") {
+      const organizationId = String(body.organizationId ?? "");
+      const memberId = String(body.memberId ?? "");
+      const status = String(body.status ?? "");
+      if (!["active", "inactive"].includes(status)) return Response.json({ error: "Choose active or inactive access." }, { status: 400 });
+      const [admin] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, organizationId), eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.role, "admin"), eq(passportOrganizationMembers.status, "active"))).limit(1);
+      if (!admin) return Response.json({ error: "Only an active organisation administrator can manage member access." }, { status: 403 });
+      const [member] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.id, memberId), eq(passportOrganizationMembers.organizationId, organizationId))).limit(1);
+      if (!member || member.role === "admin") return Response.json({ error: "This member cannot be changed here." }, { status: 404 });
+      await db.update(passportOrganizationMembers).set({ status }).where(eq(passportOrganizationMembers.id, memberId));
+      const [passportRow] = await db.select({ id: passports.id }).from(passports).where(eq(passports.email, member.email)).limit(1);
+      if (passportRow) await db.update(passportOrganizationLinks).set({ status }).where(and(eq(passportOrganizationLinks.organizationId, organizationId), eq(passportOrganizationLinks.passportId, passportRow.id)));
+      await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), organizationId, actorEmail: actor.email, action: status === "active" ? "organisation_member_reactivated" : "organisation_member_deactivated", targetId: memberId, details: JSON.stringify({ memberEmail: member.email }), createdAt: now });
+      return Response.json({ ok: true, status });
     }
 
     if (action === "close_organization") {
