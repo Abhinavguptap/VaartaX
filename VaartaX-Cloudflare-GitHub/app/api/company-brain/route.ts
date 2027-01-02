@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { authSessions, companyBrainAuditEvents, companyBrainChunks, companyBrainDevices, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, meetingInvites, participants, passportOrganizationMembers, passportOrganizations, meetings, users } from "@/db/schema";
+import { companyBrainAuditEvents, companyBrainChunks, companyBrainDevices, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, meetingInvites, participants, passportOrganizationMembers, meetings } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { routeError } from "@/lib/route-response";
