@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { authSessions, companyBrainAuditEvents, companyBrainChunks, companyBrainDevices, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, passportOrganizationMembers, meetings } from "@/db/schema";
+import { authSessions, companyBrainAuditEvents, companyBrainChunks, companyBrainDevices, companyBrainDocumentMeetings, companyBrainDocumentUsers, companyBrainDocuments, meetingInvites, participants, passportOrganizationMembers, meetings } from "@/db/schema";
 import { requireActor } from "@/lib/actor";
 import { getRuntimeEnv } from "@/lib/runtime-env";
 import { routeError } from "@/lib/route-response";
@@ -34,12 +34,20 @@ export async function GET() {
     const org = orgIds.length ? await db.select(baseSelect).from(companyBrainDocuments)
       .where(and(inArray(companyBrainDocuments.organizationId, orgIds), eq(companyBrainDocuments.visibility, "workspace")))
       .orderBy(desc(companyBrainDocuments.createdAt)).limit(300) : [];
+    const meetingInvitesRows = await db.select({ meetingId: meetingInvites.meetingId }).from(meetingInvites).where(eq(meetingInvites.email, actor.email));
+    const participantRows = await db.select({ meetingId: participants.meetingId }).from(participants).where(eq(participants.email, actor.email));
+    const meetingIds = [...new Set([...meetingInvitesRows, ...participantRows].map(row => row.meetingId))];
+    const meetingGrants = await db.select({ documentId: companyBrainDocumentMeetings.documentId })
+      .from(companyBrainDocumentMeetings).where(meetingIds.length ? inArray(companyBrainDocumentMeetings.meetingId, meetingIds) : eq(companyBrainDocumentMeetings.meetingId, "__none__"));
+    const meetingGrantIds = meetingGrants.map(row => row.documentId);
+    const meetingDocs = meetingGrantIds.length ? await db.select(baseSelect).from(companyBrainDocuments)
+      .where(inArray(companyBrainDocuments.id, meetingGrantIds)).limit(200) : [];
     const grants = await db.select({ documentId: companyBrainDocumentUsers.documentId })
       .from(companyBrainDocumentUsers).where(eq(companyBrainDocumentUsers.userEmail, actor.email));
     const grantIds = grants.map(row => row.documentId);
     const selected = grantIds.length ? await db.select(baseSelect).from(companyBrainDocuments)
       .where(inArray(companyBrainDocuments.id, grantIds)).limit(200) : [];
-    const unique = new Map([...own, ...org, ...selected].map(row => [row.id, row]));
+    const unique = new Map([...own, ...org, ...selected, ...meetingDocs].map(row => [row.id, row]));
     return Response.json({ documents: [...unique.values()].map(({ ownerEmail, ...row }) => ({ ...row, isOwner: ownerEmail === actor.email })) });
   } catch (error) { return routeError(error); }
 }
