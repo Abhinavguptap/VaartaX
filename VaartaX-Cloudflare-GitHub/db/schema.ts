@@ -351,6 +351,7 @@ export const passportOrganizationMembers = sqliteTable("passport_organization_me
   role: text("role").notNull().default("admin"),
   status: text("status").notNull().default("active"),
   organizationUsername: text("organization_username").notNull().default(""),
+  endedAt: text("ended_at"),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
   uniqueIndex("passport_org_member_unique_idx").on(table.organizationId, table.email),
