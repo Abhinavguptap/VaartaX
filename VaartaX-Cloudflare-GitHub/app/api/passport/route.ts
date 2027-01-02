@@ -47,12 +47,15 @@ export async function GET() {
       id: passportOrganizationMembers.id, organizationId: passportOrganizationMembers.organizationId,
       email: passportOrganizationMembers.email, organizationUsername: passportOrganizationMembers.organizationUsername,
       memberStatus: passportOrganizationMembers.status, joinedAt: passportOrganizationMembers.createdAt,
+      endedAt: passportOrganizationMembers.endedAt,
       passportId: passports.id, passportCode: passports.passportCode, displayName: passports.displayName,
       employmentStartDate: passportRecords.startDate, employmentEndDate: passportRecords.endDate,
     }).from(passportOrganizationMembers).leftJoin(passports, eq(passportOrganizationMembers.email, passports.email))
       .leftJoin(passportRecords, and(eq(passportRecords.passportId, passports.id), eq(passportRecords.organizationId, passportOrganizationMembers.organizationId), eq(passportRecords.recordType, "employment")))
       .where(inArray(passportOrganizationMembers.organizationId, organisationIds)).orderBy(desc(passportRecords.createdAt), desc(passportOrganizationMembers.createdAt)) : [];
-    if (!passport) return Response.json({ passport: null, organizations, members, records: [], certifications: [], requests, myRequests });
+    // Organisation administrators manage the workspace but are not employee/member Passport records.
+    const people = members.filter((member) => member.email.toLowerCase() !== actor.email.toLowerCase());
+    if (!passport) return Response.json({ passport: null, organizations, members: people, records: [], certifications: [], requests, myRequests });
     const [records, certifications] = await Promise.all([
       db.select({
         id: passportRecords.id, organizationId: passportRecords.organizationId, organizationName: passportOrganizations.name,
@@ -64,7 +67,7 @@ export async function GET() {
         .where(eq(passportRecords.passportId, passport.id)).orderBy(desc(passportRecords.createdAt)),
       db.select().from(passportCertifications).where(eq(passportCertifications.passportId, passport.id)).orderBy(desc(passportCertifications.createdAt)),
     ]);
-    return Response.json({ passport, organizations, members, records, certifications, requests, myRequests });
+    return Response.json({ passport, organizations, members: people, records, certifications, requests, myRequests });
   } catch (error) { return routeError(error); }
 }
 
@@ -158,7 +161,7 @@ export async function POST(request: Request) {
       if (!admin) return Response.json({ error: "Only an active organisation administrator can manage member access." }, { status: 403 });
       const [member] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.id, memberId), eq(passportOrganizationMembers.organizationId, organizationId))).limit(1);
       if (!member || member.role === "admin") return Response.json({ error: "This member cannot be changed here." }, { status: 404 });
-      await db.update(passportOrganizationMembers).set({ status }).where(eq(passportOrganizationMembers.id, memberId));
+      await db.update(passportOrganizationMembers).set({ status, endedAt: status === "inactive" ? now : null }).where(eq(passportOrganizationMembers.id, memberId));
       const [passportRow] = await db.select({ id: passports.id }).from(passports).where(eq(passports.email, member.email)).limit(1);
       if (passportRow) await db.update(passportOrganizationLinks).set({ status }).where(and(eq(passportOrganizationLinks.organizationId, organizationId), eq(passportOrganizationLinks.passportId, passportRow.id)));
       await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), organizationId, actorEmail: actor.email, action: status === "active" ? "organisation_member_reactivated" : "organisation_member_deactivated", targetId: memberId, details: JSON.stringify({ memberEmail: member.email }), createdAt: now });
