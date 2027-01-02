@@ -12,7 +12,9 @@ export const dynamic = "force-dynamic";
 async function getOrganisationMemberships(db: ReturnType<typeof getDb>, email: string) {
   return db.select({
     id: passportOrganizations.id, name: passportOrganizations.name, type: passportOrganizations.type,
-    publicCode: passportOrganizations.publicCode, role: passportOrganizationMembers.role,
+    description: passportOrganizations.description, officialEmail: passportOrganizations.officialEmail,
+    website: passportOrganizations.website, contactName: passportOrganizations.contactName,
+    status: passportOrganizations.status, publicCode: passportOrganizations.publicCode, role: passportOrganizationMembers.role,
     status: passportOrganizationMembers.status,
   }).from(passportOrganizationMembers)
     .innerJoin(passportOrganizations, eq(passportOrganizationMembers.organizationId, passportOrganizations.id))
@@ -136,6 +138,18 @@ export async function POST(request: Request) {
       }
       await db.update(passportRequests).set({ status: decision === "approve" ? "approved" : "rejected", reviewedByEmail: actor.email, reviewedAt: now }).where(eq(passportRequests.id, requestId));
       return Response.json({ status: decision === "approve" ? "approved" : "rejected", passportId });
+    }
+
+    if (action === "close_organization") {
+      const organizationId = String(body.organizationId ?? "");
+      const [membership] = await db.select().from(passportOrganizationMembers).where(and(eq(passportOrganizationMembers.organizationId, organizationId), eq(passportOrganizationMembers.email, actor.email), eq(passportOrganizationMembers.role, "admin"), eq(passportOrganizationMembers.status, "active"))).limit(1);
+      if (!membership) return Response.json({ error: "Only an active organisation administrator can close this workspace." }, { status: 403 });
+      await db.update(passportOrganizations).set({ status: "closed", updatedAt: new Date().toISOString() }).where(eq(passportOrganizations.id, organizationId));
+      await db.update(passportOrganizationMembers).set({ status: "inactive" }).where(eq(passportOrganizationMembers.organizationId, organizationId));
+      await db.update(passportOrganizationLinks).set({ status: "inactive" }).where(eq(passportOrganizationLinks.organizationId, organizationId));
+      await db.update(passportRequests).set({ status: "cancelled", invitationTokenHash: null, invitationExpiresAt: null }).where(and(eq(passportRequests.organizationId, organizationId), inArray(passportRequests.status, ["pending", "approved"])));
+      await db.insert(passportAuditEvents).values({ id: crypto.randomUUID(), organizationId, actorEmail: actor.email, action: "organisation_workspace_closed", targetId: organizationId, details: "Workspace closed by administrator; identity records retained for audit and integrity.", createdAt: new Date().toISOString() });
+      return Response.json({ ok: true, status: "closed" });
     }
 
     if (action === "lookup_passport") {
