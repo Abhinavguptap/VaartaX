@@ -490,7 +490,7 @@ function BrainView({ user }: { user: User }) {
         if(!token)throw new Error("This browser is not the organisation-enrolled device for this download.");
         headers["x-vaartax-device-id"]=token;
       }
-      const response=await fetch("/api/company-brain?id="+encodeURIComponent(doc.id)+"&action=download",{headers});
+      const response=await fetch("/api/company-brain?id="+encodeURIComponent(doc.id)+"&action=download",{method:"DELETE",headers});
       if(!response.ok){const body=await response.json() as {error?:string};throw new Error(body.error??"Download denied");}
       const blob=await response.blob();const url=URL.createObjectURL(blob);const anchor=document.createElement("a");
       anchor.href=url;anchor.download=doc.fileName;anchor.click();URL.revokeObjectURL(url);
