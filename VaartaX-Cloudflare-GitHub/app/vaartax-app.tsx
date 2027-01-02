@@ -12,7 +12,7 @@ import {
   Pencil, AlertTriangle, Building2, GraduationCap, Award, BriefcaseBusiness, Trash2, Users, Search,
 } from "lucide-react";
 
-type View = "Overview" | "Meetings" | "Tasks" | "Brain" | "Passport" | "Settings";
+type View = "Overview" | "Meetings" | "Tasks" | "Brain" | "Passport" | "People" | "Settings";
 type User = { email: string; displayName: string; accountType: "individual" | "organisation" };
 type Meeting = {
   id: string; title: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null;
@@ -32,6 +32,7 @@ const nav: Array<{ label: View; icon: typeof LayoutDashboard }> = [
   { label: "Meetings", icon: Video },
   { label: "Tasks", icon: CheckSquare2 },
   { label: "Passport", icon: ShieldCheck },
+  { label: "People", icon: Users },
   { label: "Settings", icon: Settings },
 ];
 
@@ -107,7 +108,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
       <aside className={`vx-sidebar ${mobileNav ? "is-open" : ""}`}>
         <div className="vx-side-head"><VaartaXBrand priority /><button className="vx-icon mobile-only" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={19} /></button></div>
         <nav className="vx-nav" aria-label="Workspace navigation">
-          {nav.filter(({ label }) => user.accountType !== "organisation" || label === "Passport" || label === "Settings").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
+          {nav.filter(({ label }) => user.accountType !== "organisation" || label === "Passport" || label === "People" || label === "Settings").map(({ label, icon: Icon }) => <button key={label} className={view === label ? "active" : ""} onClick={() => { setView(label); setMobileNav(false); }}><Icon size={19} /><span>{label}</span></button>)}
         </nav>
         <div className="vx-profile">
           <ProfileAvatar key={profileVersion} name={data.actor.displayName} version={profileVersion} />
@@ -141,7 +142,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
             <MeetingsView actor={data.actor} meetings={data.meetings} tasks={data.tasks} decisions={data.decisions} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
             <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : view === "Passport" ? <PassportView user={user} accountType={user.accountType} /> : <SettingsView user={data.actor} accountType={user.accountType} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
+          ) : view === "Passport" ? <PassportView user={user} accountType={user.accountType} /> : view === "People" ? <PeopleView user={data.actor} /> : <SettingsView user={data.actor} accountType={user.accountType} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
         </div>
       </section>
 
@@ -556,6 +557,57 @@ function PassportView({ user, accountType }: { user: User; accountType: "individ
           <form className="passport-form passport-add-record" onSubmit={addRecord}><h3>Add a record to this member</h3><label>Record type<select value={recordType} onChange={e => setRecordType(e.target.value)}><option value="employment">Employment</option><option value="education">Education</option><option value="membership">Membership</option></select></label><label>Title<input value={recordTitle} onChange={e => setRecordTitle(e.target.value)} placeholder="Role, course or membership" required /></label><div className="passport-date-fields"><label>Started on<input type="date" value={recordStartDate} onChange={e => setRecordStartDate(e.target.value)} /></label><label>Ended on (leave blank if current)<input type="date" value={recordEndDate} onChange={e => setRecordEndDate(e.target.value)} /></label></div><label>Description<textarea value={recordDescription} onChange={e => setRecordDescription(e.target.value)} /></label><button className="btn btn-primary" disabled={busy || !recordTitle.trim()}><Plus size={15} /> Add organisation record</button></form>
         </div> : null}
       </section> : <p className="passport-muted">Create an organisation portal to receive requests.</p>}
+    </>}
+  </div>;
+}
+
+
+
+function PeopleView({ user }: { user: User }) {
+  const [data, setData] = useState<PassportPayload>({ passport: null, organizations: [], members: [], records: [], certifications: [], requests: [], myRequests: [] });
+  const [selectedOrg, setSelectedOrg] = useState("");
+  const [searchBy, setSearchBy] = useState<"passport" | "organisation">("passport");
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const load = async () => {
+    setLoading(true); setError("");
+    try {
+      const response = await fetch("/api/passport", { cache: "no-store" });
+      const body = await response.json() as PassportPayload & { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Could not load organisation people");
+      setData(body);
+      setSelectedOrg(current => current || body.organizations[0]?.id || "");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load organisation people"); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  const organization = data.organizations.find(item => item.id === selectedOrg);
+  const members = data.members.filter(member => member.organizationId === selectedOrg);
+  const normalized = query.trim().toUpperCase();
+  const filtered = members.filter(member => !normalized || (searchBy === "passport" ? (member.passportCode ?? "").toUpperCase().includes(normalized) : (member.organizationUsername ?? "").toUpperCase().includes(normalized)));
+  return <div className="vx-page page-in passport-page people-page">
+    <section className="vx-page-title"><div><span className="eyebrow"><Users size={14}/> Organisation directory</span><h1>People</h1><p>Manage organisation members, their issued IDs and membership timelines.</p></div><button className="btn btn-glass" onClick={() => void load()}><RefreshCw size={16}/> Refresh</button></section>
+    {error ? <p className="form-error passport-alert">{error}</p> : null}
+    {loading ? <LoadingState/> : !organization ? <section className="vx-panel passport-empty"><span><Building2 size={28}/></span><h2>Organisation not found</h2><p>This account does not currently have an active organisation workspace.</p></section> : <>
+      <section className="people-context-grid">
+        <div className="vx-panel people-context-card"><span><Building2 size={18}/></span><div><small>ORGANISATION</small><strong>{organization.name}</strong><select aria-label="Select organisation" value={selectedOrg} onChange={event => setSelectedOrg(event.target.value)}>{data.organizations.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div></div>
+        <div className="vx-panel people-context-card"><span><Hash size={18}/></span><div><small>ORGANISATION ID</small><strong className="people-org-code">{organization.publicCode}</strong><button className="btn btn-glass compact" onClick={() => { void navigator.clipboard?.writeText(organization.publicCode); }}> <Copy size={14}/> Copy ID</button></div></div>
+      </section>
+      <section className="vx-panel people-admin-card"><div className="people-admin-avatar">{initials(user.displayName)}</div><div><small>ORGANISATION ADMINISTRATOR</small><h2>{user.displayName}</h2><p>{user.email} · Managing this organisation</p></div><span className="people-admin-role"><ShieldCheck size={15}/> Organisation admin</span></section>
+      <section className="vx-panel passport-card people-directory-card">
+        <div className="panel-head"><span><Users size={18}/></span><h2>Organisation members</h2></div>
+        <p className="passport-help">The administrator is shown separately above and is not treated as an employee or Passport holder. This list contains people who have joined the organisation.</p>
+        <div className="people-search-row">
+          <label className="people-search-select"><span>Search by</span><select value={searchBy} onChange={event => setSearchBy(event.target.value as "passport" | "organisation")}><option value="passport">Passport ID</option><option value="organisation">Organisation ID</option></select></label>
+          <label className="people-search-input"><span className="sr-only">Search members</span><Search size={17}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={searchBy === "passport" ? "Search by Passport ID…" : "Search by Organisation ID…"}/>{query ? <button type="button" className="vx-icon" onClick={() => setQuery("")} aria-label="Clear search"><X size={15}/></button> : null}</label>
+        </div>
+        <div className="people-results-meta"><span>{filtered.length} of {members.length} people</span>{query ? <span>Filtered by {searchBy === "passport" ? "Passport ID" : "Organisation ID"}</span> : null}</div>
+        <div className="org-member-table-wrap"><table className="org-member-table"><thead><tr><th>Person</th><th>Passport ID</th><th>Organisation ID</th><th>Started</th><th>Ended</th><th>Access</th></tr></thead><tbody>
+          {filtered.map(member => <tr key={member.id}><td><strong>{member.displayName || member.email}</strong><small>{member.email}</small></td><td><code>{member.passportCode || "Pending Passport"}</code></td><td><code>{member.organizationUsername || "—"}</code></td><td>{member.employmentStartDate || formatDate(member.joinedAt)}</td><td>{member.employmentEndDate || (member.memberStatus === "inactive" ? "Access ended" : "—")}</td><td><span className={member.memberStatus === "active" ? "org-member-active" : "org-member-inactive"}>{member.memberStatus === "active" ? "Active" : member.memberStatus === "pending_activation" ? "Pending activation" : "Inactive"}</span></td></tr>)}
+          {filtered.length === 0 ? <tr><td colSpan={6}>{query ? "No members match this ID." : "No members have joined this organisation yet."}</td></tr> : null}
+        </tbody></table></div>
+      </section>
     </>}
   </div>;
 }
