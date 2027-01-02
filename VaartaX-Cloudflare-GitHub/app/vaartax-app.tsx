@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 
 type View = "Overview" | "Meetings" | "Tasks" | "Brain" | "Passport" | "Settings";
-type User = { email: string; displayName: string };
+type User = { email: string; displayName: string; accountType: "individual" | "organisation" };
 type Meeting = {
   id: string; title: string; scheduledAt: string | null; startedAt: string | null; endedAt: string | null;
   status: string; inviteToken: string; roomCode: string; createdAt: string; role: "host" | "participant";
@@ -141,7 +141,7 @@ export default function VaartaXApp({ user, signOutPath }: { user: User; signOutP
             <MeetingsView actor={data.actor} meetings={data.meetings} tasks={data.tasks} decisions={data.decisions} recordings={data.recordings} onCreate={() => setCreateOpen(true)} onJoin={openRoom} onCopy={copyInvite} />
           ) : view === "Tasks" ? (
             <TasksView tasks={assignedOpenTasks} onToggle={toggleTask} meetingName={meetingName} emptyAction={() => setCreateOpen(true)} />
-          ) : view === "Passport" ? <PassportView user={data.actor} /> : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
+          ) : view === "Passport" ? <PassportView user={data.actor} accountType={user.accountType} /> : <SettingsView user={data.actor} signOutPath={signOutPath} onProfileChanged={() => setProfileVersion((value) => value + 1)} />}
         </div>
       </section>
 
@@ -416,13 +416,13 @@ type PassportCertification = { id: string; name: string; issuer: string; issueDa
 type PassportRequest = { id: string; organizationId: string; organizationName?: string; organizationCode?: string; requesterEmail?: string; requesterName?: string; existingPassportId?: string | null; message: string; status: string; createdAt: string };
 type PassportPayload = { passport: null | { id: string; passportCode: string; displayName: string; email: string; createdAt: string }; organizations: PassportOrganization[]; records: PassportRecord[]; certifications: PassportCertification[]; requests: PassportRequest[]; myRequests: PassportRequest[] };
 
-function PassportView({ user }: { user: User }) {
+function PassportView({ user, accountType }: { user: User; accountType: "individual" | "organisation" }) {
   const [data, setData] = useState<PassportPayload>({ passport: null, organizations: [], records: [], certifications: [], requests: [], myRequests: [] });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [mode, setMode] = useState<"individual" | "organisation">("individual");
+  const mode = accountType === "organisation" ? "organisation" : "individual";
   const [orgName, setOrgName] = useState("");
   const [orgType, setOrgType] = useState("employer");
   const [selectedOrg, setSelectedOrg] = useState("");
@@ -527,7 +527,7 @@ function PassportView({ user }: { user: User }) {
   const pendingRequests = data.requests.filter(item => item.organizationId === selectedOrg && item.status === "pending");
   return <div className="vx-page page-in passport-page">
     <section className="vx-page-title"><div><span className="eyebrow"><ShieldCheck size={14} /> Organisation-issued identity</span><h1>VaartaX Passport</h1><p>Separate portals for individuals and participating organisations. Organisations issue Passport IDs; individuals manage only their own certifications.</p></div><button className="btn btn-glass" onClick={() => void load()}><RefreshCw size={16} /> Refresh</button></section>
-    <div className="passport-mode-switch"><button className={mode === "individual" ? "active" : ""} onClick={() => { setMode("individual"); setError(""); }}><UserRound size={16} /> Individual portal</button><button className={mode === "organisation" ? "active" : ""} onClick={() => { setMode("organisation"); setError(""); }}><Building2 size={16} /> Organisation portal</button></div>
+    <div className="passport-account-context"><span>{mode === "organisation" ? <Building2 size={17}/> : <UserRound size={17}/>}</span><div><strong>{mode === "organisation" ? "Organisation administration" : "Individual Passport"}</strong><small>{mode === "organisation" ? "Manage membership requests, Passport issuance and organisation access." : "Manage your Passport, membership requests and self-added certifications."}</small></div></div>
     {error ? <p className="form-error passport-alert">{error}</p> : null}{message ? <p className="passport-success">{message}</p> : null}
 
     {mode === "individual" ? <>
