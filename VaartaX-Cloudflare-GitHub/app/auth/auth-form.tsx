@@ -93,6 +93,7 @@ export default function AuthForm({ initialMode }: { initialMode: Mode }) {
             <label><span><Mail size={16}/> Email address</span><input type="email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="email" required placeholder="you@company.com"/></label>
             <label><span><LockKeyhole size={16}/> Password</span><input type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete={mode === "signup" ? "new-password" : "current-password"} minLength={12} maxLength={128} required placeholder="At least 12 characters"/></label>
             {error && <p className="form-error">{error}</p>}
+            {mode === "signup" && error.toLowerCase().includes("account already exists") ? <div className="auth-existing-account"><span>This email is already registered. Sign in to your existing account instead.</span><button type="button" onClick={() => switchMode("login")}>Go to login</button></div> : null}
             <button className="btn btn-primary full" disabled={loading}>{loading ? <><LoaderCircle className="spin" size={17}/> Please wait…</> : <>{mode === "signup" ? "Create account" : "Log in"} <ArrowRight size={17}/></>}</button>
           </form>
           {mode === "login" && <><button type="button" className="auth-text-button" onClick={()=>{setStep("forgot");setError("");}}>Forgot password?</button><button type="button" className="auth-text-button" onClick={()=>{setStep("legacy-code");setError("");}}>Log in with email verification (existing accounts)</button></>}
