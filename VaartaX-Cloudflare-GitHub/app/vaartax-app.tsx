@@ -680,51 +680,153 @@ function PassportView({ user, accountType }: { user: User; accountType: "individ
 
 
 function PeopleView({ user }: { user: User }) {
-  const [data, setData] = useState<PassportPayload>({ passport: null, organizations: [], members: [], records: [], certifications: [], requests: [], myRequests: [] });
-  const [selectedOrg, setSelectedOrg] = useState("");
-  const [searchBy, setSearchBy] = useState<"passport" | "organisation">("passport");
-  const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const load = async () => {
-    setLoading(true); setError("");
-    try {
-      const response = await fetch("/api/passport", { cache: "no-store" });
-      const body = await response.json() as PassportPayload & { error?: string };
-      if (!response.ok) throw new Error(body.error ?? "Could not load organisation people");
-      setData(body);
-      setSelectedOrg(current => current || body.organizations[0]?.id || "");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load organisation people"); }
-    finally { setLoading(false); }
+  type BrainDoc = {id:string;fileName:string;contentType:string;visibility:string;status:string;ownerEmail:string;createdAt:string};
+  type BrainGrant = {id:string;documentId:string;userEmail:string;canView:boolean;canDownload:boolean;deviceId:string|null};
+  type BrainDevice = {id:string;deviceName:string;status:string;lastSeenAt:string|null};
+  type Draft = {canView:boolean;canDownload:boolean;deviceId:string};
+  const [data,setData]=useState<PassportPayload>({passport:null,organizations:[],members:[],records:[],certifications:[],requests:[],myRequests:[]});
+  const [selectedOrg,setSelectedOrg]=useState("");
+  const [searchBy,setSearchBy]=useState<"passport"|"organisation">("passport");
+  const [query,setQuery]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState("");
+  const [brainMember,setBrainMember]=useState<PassportMember|null>(null);
+  const [brainDocs,setBrainDocs]=useState<BrainDoc[]>([]);
+  const [brainGrants,setBrainGrants]=useState<BrainGrant[]>([]);
+  const [brainDevices,setBrainDevices]=useState<BrainDevice[]>([]);
+  const [drafts,setDrafts]=useState<Record<string,Draft>>({});
+  const [brainLoading,setBrainLoading]=useState(false);
+  const [brainBusy,setBrainBusy]=useState(false);
+  const [deviceName,setDeviceName]=useState("");
+  const [tokenNotice,setTokenNotice]=useState("");
+  const [brainError,setBrainError]=useState("");
+  const load=async()=>{
+    setLoading(true);setError("");
+    try{
+      const response=await fetch("/api/passport",{cache:"no-store"});
+      const body=await response.json() as PassportPayload&{error?:string};
+      if(!response.ok)throw new Error(body.error??"Could not load organisation people");
+      setData(body);setSelectedOrg(current=>current||body.organizations[0]?.id||"");
+    }catch(cause){setError(cause instanceof Error?cause.message:"Could not load organisation people");}
+    finally{setLoading(false);}
   };
-  useEffect(() => { void load(); }, []);
-  const organization = data.organizations.find(item => item.id === selectedOrg);
-  const members = data.members.filter(member => member.organizationId === selectedOrg);
-  const normalized = query.trim().toUpperCase();
-  const filtered = members.filter(member => !normalized || (searchBy === "passport" ? (member.passportCode ?? "").toUpperCase().includes(normalized) : (member.organizationUsername ?? "").toUpperCase().includes(normalized)));
+  useEffect(()=>{void load();},[]);
+  const organization=data.organizations.find(item=>item.id===selectedOrg);
+  const members=data.members.filter(member=>member.organizationId===selectedOrg);
+  const normalized=query.trim().toUpperCase();
+  const filtered=members.filter(member=>!normalized||(searchBy==="passport"?(member.passportCode??"").toUpperCase().includes(normalized):(member.organizationUsername??"").toUpperCase().includes(normalized)));
+  const openBrainAccess=async(member:PassportMember)=>{
+    if(!selectedOrg)return;
+    setBrainMember(member);setBrainLoading(true);setBrainError("");setTokenNotice("");
+    try{
+      const response=await fetch("/api/company-brain/permissions?organizationId="+encodeURIComponent(selectedOrg)+"&memberEmail="+encodeURIComponent(member.email),{cache:"no-store"});
+      const body=await response.json() as {documents?:BrainDoc[];grants?:BrainGrant[];devices?:BrainDevice[];error?:string};
+      if(!response.ok)throw new Error(body.error??"Could not load Brain permissions");
+      const grantRows=body.grants??[];
+      const next:Record<string,Draft>={};
+      for(const doc of body.documents??[]){
+        const grant=grantRows.find(item=>item.documentId===doc.id);
+        next[doc.id]={canView:Boolean(grant?.canView),canDownload:Boolean(grant?.canDownload),deviceId:grant?.deviceId??""};
+      }
+      setBrainDocs(body.documents??[]);setBrainGrants(grantRows);setBrainDevices(body.devices??[]);setDrafts(next);
+    }catch(cause){setBrainError(cause instanceof Error?cause.message:"Could not load Brain permissions");}
+    finally{setBrainLoading(false);}
+  };
+  const updateDraft=(documentId:string,patch:Partial<Draft>)=>{
+    setDrafts(current=>({...current,[documentId]:{canView:false,canDownload:false,deviceId:"",...current[documentId],...patch}}));
+  };
+  const saveBrainPermission=async(documentId:string)=>{
+    if(!brainMember)return;
+    const draft=drafts[documentId]??{canView:false,canDownload:false,deviceId:""};
+    setBrainBusy(true);setBrainError("");
+    try{
+      const response=await fetch("/api/company-brain/permissions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
+        organizationId:selectedOrg,memberEmail:brainMember.email,documentId,
+        canView:draft.canView,canDownload:draft.canView&&draft.canDownload,deviceId:draft.canView&&draft.canDownload?draft.deviceId:null
+      })});
+      const body=await response.json() as {error?:string};
+      if(!response.ok)throw new Error(body.error??"Could not save permission");
+      await openBrainAccess(brainMember);
+    }catch(cause){setBrainError(cause instanceof Error?cause.message:"Could not save permission");}
+    finally{setBrainBusy(false);}
+  };
+  const enrollDevice=async()=>{
+    if(!brainMember||deviceName.trim().length<2){setBrainError("Enter a clear device name.");return;}
+    setBrainBusy(true);setBrainError("");setTokenNotice("");
+    try{
+      const response=await fetch("/api/company-brain/devices",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
+        organizationId:selectedOrg,userEmail:brainMember.email,deviceName
+      })});
+      const body=await response.json() as {device?:BrainDevice;enrollmentToken?:string;error?:string};
+      if(!response.ok||!body.device||!body.enrollmentToken)throw new Error(body.error??"Device enrollment failed");
+      window.localStorage.setItem("vaartax-device:"+body.device.id,body.enrollmentToken);
+      setDeviceName("");setTokenNotice("This browser is now enrolled for "+brainMember.displayName+". The token was stored on this device. Use your organisation IT process to provision it on another managed device.");
+      await openBrainAccess(brainMember);
+    }catch(cause){setBrainError(cause instanceof Error?cause.message:"Device enrollment failed");}
+    finally{setBrainBusy(false);}
+  };
+  const revokeDevice=async(device:BrainDevice)=>{
+    setBrainBusy(true);setBrainError("");
+    try{
+      const response=await fetch("/api/company-brain/devices",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({deviceId:device.id,status:"revoked"})});
+      const body=await response.json() as {error?:string};
+      if(!response.ok)throw new Error(body.error??"Could not revoke device");
+      window.localStorage.removeItem("vaartax-device:"+device.id);
+      if(brainMember)await openBrainAccess(brainMember);
+    }catch(cause){setBrainError(cause instanceof Error?cause.message:"Could not revoke device");}
+    finally{setBrainBusy(false);}
+  };
   return <div className="vx-page page-in passport-page people-page">
-    <section className="vx-page-title"><div><span className="eyebrow"><Users size={14}/> Organisation directory</span><h1>People</h1><p>Manage organisation members, their issued IDs and membership timelines.</p></div><button className="btn btn-glass" onClick={() => void load()}><RefreshCw size={16}/> Refresh</button></section>
-    {error ? <p className="form-error passport-alert">{error}</p> : null}
-    {loading ? <LoadingState/> : !organization ? <section className="vx-panel passport-empty"><span><Building2 size={28}/></span><h2>Organisation not found</h2><p>This account does not currently have an active organisation workspace.</p></section> : <>
+    <section className="vx-page-title"><div><span className="eyebrow"><Users size={14}/> Organisation directory</span><h1>People</h1><p>Find a member by their permanent Passport ID or organisation ID and manage their Brain access.</p></div><button className="btn btn-glass" onClick={()=>void load()}><RefreshCw size={16}/> Refresh</button></section>
+    {error?<p className="form-error passport-alert">{error}</p>:null}
+    {loading?<LoadingState/>:!organization?<section className="vx-panel passport-empty"><span><Building2 size={28}/></span><h2>Organisation not found</h2><p>This account does not currently have an active organisation workspace.</p></section>:<>
       <section className="people-context-grid">
-        <div className="vx-panel people-context-card"><span><Building2 size={18}/></span><div><small>ORGANISATION</small><strong>{organization.name}</strong><select aria-label="Select organisation" value={selectedOrg} onChange={event => setSelectedOrg(event.target.value)}>{data.organizations.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div></div>
-        <div className="vx-panel people-context-card"><span><Hash size={18}/></span><div><small>ORGANISATION ID</small><strong className="people-org-code">{organization.publicCode}</strong><button className="btn btn-glass compact" onClick={() => { void navigator.clipboard?.writeText(organization.publicCode); }}> <Copy size={14}/> Copy ID</button></div></div>
+        <div className="vx-panel people-context-card"><span><Building2 size={18}/></span><div><small>ORGANISATION</small><strong>{organization.name}</strong><select aria-label="Select organisation" value={selectedOrg} onChange={event=>setSelectedOrg(event.target.value)}>{data.organizations.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div></div>
+        <div className="vx-panel people-context-card"><span><Hash size={18}/></span><div><small>ORGANISATION ID</small><strong className="people-org-code">{organization.publicCode}</strong><button className="btn btn-glass compact" onClick={()=>{void navigator.clipboard?.writeText(organization.publicCode);}}><Copy size={14}/> Copy ID</button></div></div>
       </section>
       <section className="vx-panel people-admin-card"><div className="people-admin-avatar">{initials(user.displayName)}</div><div><small>ORGANISATION ADMINISTRATOR</small><h2>{user.displayName}</h2><p>{user.email} · Managing this organisation</p></div><span className="people-admin-role"><ShieldCheck size={15}/> Organisation admin</span></section>
       <section className="vx-panel passport-card people-directory-card">
         <div className="panel-head"><span><Users size={18}/></span><h2>Organisation members</h2></div>
-        <p className="passport-help">The administrator is shown separately above and is not treated as an employee or Passport holder. This list contains people who have joined the organisation.</p>
+        <p className="passport-help">Search a person using their Passport ID or organisation-issued member ID. Edit Brain permissions, assign an approved download device or revoke access.</p>
         <div className="people-search-row">
-          <label className="people-search-select"><span>Search by</span><select value={searchBy} onChange={event => setSearchBy(event.target.value as "passport" | "organisation")}><option value="passport">Passport ID</option><option value="organisation">Organisation ID</option></select></label>
-          <label className="people-search-input"><span className="sr-only">Search members</span><Search size={17}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={searchBy === "passport" ? "Search by Passport ID…" : "Search by Organisation ID…"}/>{query ? <button type="button" className="vx-icon" onClick={() => setQuery("")} aria-label="Clear search"><X size={15}/></button> : null}</label>
+          <label className="people-search-select"><span>Search by</span><select value={searchBy} onChange={event=>setSearchBy(event.target.value as "passport"|"organisation")}><option value="passport">Passport ID</option><option value="organisation">Organisation ID</option></select></label>
+          <label className="people-search-input"><span className="sr-only">Search members</span><Search size={17}/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder={searchBy==="passport"?"Search by Passport ID…":"Search by Organisation ID…"}/>{query?<button type="button" className="vx-icon" onClick={()=>setQuery("")} aria-label="Clear search"><X size={15}/></button>:null}</label>
         </div>
-        <div className="people-results-meta"><span>{filtered.length} of {members.length} people</span>{query ? <span>Filtered by {searchBy === "passport" ? "Passport ID" : "Organisation ID"}</span> : null}</div>
-        <div className="org-member-table-wrap"><table className="org-member-table"><thead><tr><th>Person</th><th>Passport ID</th><th>Organisation ID</th><th>Started</th><th>Ended</th><th>Access</th></tr></thead><tbody>
-          {filtered.map(member => <tr key={member.id}><td><strong>{member.displayName || member.email}</strong><small>{member.email}</small></td><td><code>{member.passportCode || "Pending Passport"}</code></td><td><code>{member.organizationUsername || "—"}</code></td><td>{member.employmentStartDate || formatDate(member.joinedAt)}</td><td>{member.employmentEndDate || member.endedAt?.slice(0, 10) || "—"}</td><td><span className={member.memberStatus === "active" ? "org-member-active" : "org-member-inactive"}>{member.memberStatus === "active" ? "Active" : member.memberStatus === "pending_activation" ? "Pending activation" : "Inactive"}</span></td></tr>)}
-          {filtered.length === 0 ? <tr><td colSpan={6}>{query ? "No members match this ID." : "No members have joined this organisation yet."}</td></tr> : null}
+        <div className="people-results-meta"><span>{filtered.length} of {members.length} people</span>{query?<span>Filtered by {searchBy==="passport"?"Passport ID":"Organisation ID"}</span>:null}</div>
+        <div className="org-member-table-wrap"><table className="org-member-table"><thead><tr><th>Person</th><th>Passport ID</th><th>Organisation ID</th><th>Started</th><th>Ended</th><th>Access</th><th>Brain permissions</th></tr></thead><tbody>
+          {filtered.map(member=><tr key={member.id}><td><strong>{member.displayName||member.email}</strong><small>{member.email}</small></td><td><code>{member.passportCode||"Pending Passport"}</code></td><td><code>{member.organizationUsername||"—"}</code></td><td>{member.employmentStartDate||formatDate(member.joinedAt)}</td><td>{member.employmentEndDate||member.endedAt?.slice(0,10)||"—"}</td><td><span className={member.memberStatus==="active"?"org-member-active":"org-member-inactive"}>{member.memberStatus==="active"?"Active":member.memberStatus==="pending_activation"?"Pending activation":"Inactive"}</span></td><td><button className="btn btn-glass compact" disabled={member.memberStatus!=="active"} onClick={()=>void openBrainAccess(member)}><Pencil size={13}/> Edit access</button></td></tr>)}
+          {filtered.length===0?<tr><td colSpan={7}>{query?"No members match this ID.":"No members have joined this organisation yet."}</td></tr>:null}
         </tbody></table></div>
       </section>
     </>}
+    {brainMember?<div className="brain-permission-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setBrainMember(null);}}>
+      <section className="brain-permission-modal" role="dialog" aria-modal="true" aria-label="Edit Brain permissions">
+        <div className="brain-modal-head"><div><span className="eyebrow"><ShieldCheck size={13}/> Organisation access control</span><h2>Edit Brain permissions</h2><p>{brainMember.displayName||brainMember.email} · {brainMember.passportCode||"Passport pending"} · {brainMember.organizationUsername}</p></div><button className="vx-icon" onClick={()=>setBrainMember(null)} aria-label="Close"><X size={18}/></button></div>
+        {brainError?<p className="form-error passport-alert">{brainError}</p>:null}
+        {tokenNotice?<p className="passport-success">{tokenNotice}</p>:null}
+        {brainLoading?<LoadingState/>:<>
+          <div className="brain-admin-devices"><div><h3>Approved devices</h3><p>Only devices enrolled by this organisation can be used for this member's Brain downloads.</p></div>
+            <div className="brain-device-create"><input value={deviceName} onChange={e=>setDeviceName(e.target.value)} placeholder="Company laptop name"/><button className="btn btn-primary compact" disabled={brainBusy} onClick={()=>void enrollDevice()}><Laptop size={14}/> Enroll this device</button></div>
+            {brainDevices.length?<div className="brain-device-list">{brainDevices.map(device=><article key={device.id}><div><strong>{device.deviceName}</strong><small>{device.status==="active"?"Active": "Revoked"} · {device.lastSeenAt?"Last used "+formatDate(device.lastSeenAt):"Not used yet"}</small></div><span className={device.status==="active"?"org-member-active":"org-member-inactive"}>{device.status}</span>{device.status==="active"?<button className="btn btn-glass compact" disabled={brainBusy} onClick={()=>void revokeDevice(device)}><X size={13}/> Revoke</button>:null}</article>)}</div>:<p className="passport-muted">No devices enrolled for this member.</p>}
+          </div>
+          <div className="brain-permission-list"><div className="brain-permission-list-head"><h3>Document permissions</h3><small>{brainDocs.length} organisation items</small></div>
+            {brainDocs.map(doc=>{
+              const draft=drafts[doc.id]??{canView:false,canDownload:false,deviceId:""};
+              const activeDevices=brainDevices.filter(device=>device.status==="active");
+              return <article key={doc.id} className="brain-permission-row"><div className="brain-permission-doc"><FileText size={17}/><span><strong>{doc.fileName}</strong><small>{doc.visibility==="private"?"Private upload":"Shared with selected people"} · {doc.ownerEmail}</small></span></div>
+                <div className="brain-permission-controls">
+                  <label><input type="checkbox" checked={draft.canView} onChange={e=>updateDraft(doc.id,{canView:e.target.checked,canDownload:e.target.checked?draft.canDownload:false,deviceId:e.target.checked?draft.deviceId:""})}/> Can view</label>
+                  <label><input type="checkbox" checked={draft.canDownload} disabled={!draft.canView} onChange={e=>updateDraft(doc.id,{canDownload:e.target.checked})}/> Can download</label>
+                  <select value={draft.deviceId} disabled={!draft.canDownload} onChange={e=>updateDraft(doc.id,{deviceId:e.target.value})}><option value="">Select enrolled device</option>{activeDevices.map(device=><option key={device.id} value={device.id}>{device.deviceName}</option>)}</select>
+                  <button className="btn btn-glass compact" disabled={brainBusy||(draft.canDownload&&!draft.deviceId)} onClick={()=>void saveBrainPermission(doc.id)}>Save</button>
+                </div>
+              </article>;
+            })}
+            {brainDocs.length===0?<p className="passport-muted">No documents have been uploaded to this organisation's Brain yet.</p>:null}
+          </div>
+        </>}
+      </section>
+    </div>:null}
   </div>;
 }
 
