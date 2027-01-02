@@ -457,7 +457,7 @@ function BrainView({ user }: { user: User }) {
   const activeOrg=orgs.find(o=>o.id===orgId);
   const orgMembers=members.filter(m=>m.organizationId===orgId&&m.memberStatus==="active"&&m.email.toLowerCase()!==user.email.toLowerCase());
   const visiblePeople=orgMembers.filter(m=>[m.displayName,m.email,m.passportCode,m.organizationUsername].some(v=>(v??"").toLowerCase().includes(peopleSearch.toLowerCase())));
-  const filtered=docs.filter(d=>d.fileName.toLowerCase().includes(query.toLowerCase()));
+  const filtered=docs.filter(d=>(orgId?d.organizationId===orgId:!d.organizationId)&&d.fileName.toLowerCase().includes(query.toLowerCase()));
   const togglePerson=(email:string)=>{
     setSelectedEmails(current=>current.includes(email)?current.filter(v=>v!==email):[...current,email]);
   };
