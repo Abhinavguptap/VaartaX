@@ -10,7 +10,7 @@ export async function POST(request: Request) {
     const email = body.email?.trim().toLowerCase() ?? "";
     const code = body.code?.trim() ?? "";
     const mode = body.mode === "signup" ? "signup" : body.mode === "login" ? "login" : null;
-    if (!mode || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || !/^\\d{6}$/.test(code)) {
+    if (!mode || !/^[^\s@]+@[^\s@]+\\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) {
       return Response.json({ error: "Enter a valid email and 6-digit code." }, { status: 400 });
     }
 
