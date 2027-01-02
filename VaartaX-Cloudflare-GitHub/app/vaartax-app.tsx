@@ -448,6 +448,16 @@ async function storeManagedDevicePrivateKey(deviceId:string,privateKey:CryptoKey
   db.close();
 }
 
+async function removeManagedDevicePrivateKey(deviceId:string) {
+  const db=await openManagedDeviceKeyStore();
+  await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction("keys","readwrite");
+    tx.objectStore("keys").delete(deviceId);
+    tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error??new Error("Could not remove device key"));
+  });
+  db.close();
+}
+
 async function signManagedDeviceRequest(deviceId:string,documentId:string) {
   const db=await openManagedDeviceKeyStore();
   const record=await new Promise<{privateKey:CryptoKey}|undefined>((resolve,reject)=>{
@@ -821,6 +831,7 @@ function PeopleView({ user }: { user: User }) {
       const response=await fetch("/api/company-brain/devices",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({deviceId:device.id,status:"revoked"})});
       const body=await response.json() as {error?:string};
       if(!response.ok)throw new Error(body.error??"Could not revoke device");
+      await removeManagedDevicePrivateKey(device.id).catch(()=>undefined);
       if(brainMember)await openBrainAccess(brainMember);
     }catch(cause){setBrainError(cause instanceof Error?cause.message:"Could not revoke device");}
     finally{setBrainBusy(false);}
